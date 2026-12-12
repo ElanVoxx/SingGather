@@ -29,13 +29,39 @@ def stop(p):
             p.wait()
 
 
-def main():
-    os.umask(0o077)
+def remote_sync():
     url = os.environ["PANEL"].rstrip("/") + "/sync"
     if not url.startswith("https://"):
         raise SystemExit("HTTPS required")
     client = build_opener(NoRedirect)
-    live, tmp = Path("data/live.json"), Path("data/new.json")
+
+    def fetch(rev, error):
+        req = Request(
+            url,
+            urlencode(dict(rev=rev, error=error)).encode(),
+            headers={
+                "Authorization": os.environ["TOKEN"],
+                "User-Agent": "SingboxGather-Agent/1",
+            },
+        )
+        with client.open(req, timeout=10) as response:
+            result = json.load(response)
+        if not isinstance(result.get("config"), dict) or not result.get("rev"):
+            raise ValueError("面板响应格式无效，请检查 /sync 反代")
+        return result
+
+    return fetch
+
+
+def main(local_sync=None):
+    os.umask(0o077)
+    fetch = local_sync or remote_sync()
+    directory = Path("data/local" if local_sync else "data")
+    directory.mkdir(exist_ok=True)
+    live, tmp = directory / "live.json", directory / "new.json"
+    ready = Path("/tmp/sg-synced")
+    if not local_sync:
+        ready.unlink(missing_ok=True)
     proc = None
     rev = error = ""
     while True:
@@ -43,7 +69,7 @@ def main():
             if proc and proc.poll() is not None:
                 proc = None
                 rev, error = "", "crash"
-            if not proc and live.exists() and not rev:
+            if not local_sync and not proc and live.exists() and not rev:
                 try:
                     proc = start(live)
                     rev = hashlib.sha256(
@@ -54,13 +80,10 @@ def main():
                     error = ""
                 except RuntimeError:
                     error = "start"
-            req = Request(
-                url,
-                urlencode(dict(rev=rev, error=error)).encode(),
-                headers={"Authorization": os.environ["TOKEN"]},
-            )
-            with client.open(req, timeout=10) as response:
-                result = json.load(response)
+            result = fetch(rev, error)
+            if result is None:
+                stop(proc)
+                return
             if rev != result["rev"]:
                 error = "apply"
                 tmp.write_text(json.dumps(result["config"]))
@@ -78,10 +101,21 @@ def main():
                     proc = start(live) if live.exists() else None
                     raise
                 rev = result["rev"]
+            if not local_sync and not ready.exists():
+                ready.touch()
+                print("Agent: 面板已确认心跳，配置已应用", flush=True)
             error = ""
         except Exception as exc:
+            if not local_sync:
+                ready.unlink(missing_ok=True)
+                if getattr(exc, "code", None) == 403:
+                    print(
+                        "面板拒绝同步：检查服务器绑定、令牌或反代访问限制", flush=True
+                    )
+                elif isinstance(exc, json.JSONDecodeError):
+                    print("同步未返回 JSON，请检查 /sync 是否被反代到面板", flush=True)
             print("Sync:", type(exc).__name__, str(exc), flush=True)
-        time.sleep(10)
+        time.sleep(3 if local_sync else 10)
 
 
 if __name__ == "__main__":

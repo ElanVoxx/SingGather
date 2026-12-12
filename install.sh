@@ -55,7 +55,20 @@ password(){
 launch(){
   docker run -d --name "$1" --restart unless-stopped --network host --security-opt no-new-privileges --cap-drop ALL --cap-add NET_BIND_SERVICE --env-file "$dir/settings" -v "$dir:/app/data" "$image" python "$service.py" || return 1
   sleep 3
-  [[ $(docker inspect -f '{{.State.Running}}:{{.RestartCount}}' "$1") == true:0 ]]
+  [[ $(docker inspect -f '{{.State.Running}}:{{.RestartCount}}' "$1") == true:0 ]] || return 1
+  if [[ $service == agent ]]; then
+    echo '正在等待面板确认首次同步…'
+    for ((i=0; i<20; i++)); do
+      if docker exec "$1" sh -c 'test -f /tmp/sg-synced'; then
+        echo '面板已确认心跳，Agent 已应用配置'
+        return 0
+      fi
+      sleep 2
+    done
+    echo '未确认同步，请检查以下日志（403：检查绑定或反代；证书/DNS 错误：检查面板域名）' >&2
+    docker logs --tail 12 "$1" >&2 || true
+    return 1
+  fi
 }
 case $op in
   1)

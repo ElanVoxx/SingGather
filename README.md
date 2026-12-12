@@ -40,6 +40,12 @@ sync.example.com {
 3. 再建入口：IPv4 仅 VLESS-REALITY，IPv6 可用两种协议。落地不限制地址族。选择本机直出或其他落地。REALITY 填可达、支持 TLS 1.3 的握手域名，握手端口 443。展开线路复制 sing-box 客户端出站 JSON。当前按公网 IP 直接绑定设计，未支持 NAT 地址转换。修改线路需删除重建，会生成新密钥。
 4. Agent 用 host 网络，按需在宿主机放行实际业务端口（VLESS TCP，SS2022 TCP/UDP）。建议落地只允许中转服务器来源。排错用 `docker logs --tail 50 sg-agent` 或 `docker logs --tail 50 sg-panel`。日志可能含敏感信息，分享前脱敏。
 
+## 面板本机和在线状态
+
+在「服务器」点「启用本机」，即可使用面板容器内置 Agent，无需安装命令、访问公网或挂载 Docker 套接字。本机与远端共用节点创建流程，绑定宿主机真实 IP。请避开 Caddy、面板及已有独立 Agent 的监听端口。本机 sing-box 会随面板重启而短暂断流，日志看 `docker logs sg-panel`。请勿在相同端口重复部署。
+
+页面每 5 秒刷新心跳，远端每 10 秒上报，本机每 3 秒同步。新版安装脚本等待远端成功收到面板响应且应用配置才显示成功。超时不等于容器不存在，先看 `docker logs --tail 40 sg-agent`。403 请检查反代和服务器绑定，证书或解析错误请检查 DNS、系统时间及 HTTPS 证书。不要公开 settings 文件或令牌。
+
 ## 数据和恢复
 
 - 面板 `/opt/singboxgather/panel`，Agent `/opt/singboxgather/agent`。仅管理员密码和面板侧令牌使用哈希，代理密钥、Agent 本机令牌等为明文。限制 root 和 Docker 权限，备份须加密。不要把数据目录或私人样例加入版本库。

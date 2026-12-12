@@ -78,6 +78,63 @@ class Cases(unittest.TestCase):
                     p.write_text(json.dumps(config(nodes, agent)))
                     subprocess.run(["sing-box", "check", "-c", str(p)], check=True)
 
+    @unittest.skipUnless(shutil.which("sing-box"), "requires sing-box")
+    def test_local_apply(self):
+        import agent
+        from contextlib import chdir
+
+        with tempfile.TemporaryDirectory() as d, chdir(d), patch.object(
+            agent.time, "sleep"
+        ):
+            replies = []
+
+            def fetch(rev, error):
+                replies.append((rev, error))
+                if len(replies) == 1:
+                    return dict(rev="test", config=config({}, "local"))
+
+            agent.main(fetch)
+            self.assertEqual(replies, [("", ""), ("test", "")])
+            self.assertTrue(Path("data/local/live.json").exists())
+
+    def test_local_agent(self):
+        panel.app.config.update(TESTING=True, SECRET_KEY="test")
+        c = panel.app.test_client()
+        self.assertEqual(c.get("/api/status").status_code, 403)
+        with tempfile.TemporaryDirectory() as d, patch.object(
+            panel, "store", Path(d) / "nodes.json"
+        ), patch.object(panel, "status", {}):
+            with c.session_transaction() as session:
+                session.update(admin=True, csrf="test")
+            r = c.post(
+                "/?page=servers",
+                data=dict(op="local", csrf="test"),
+                follow_redirects=True,
+            )
+            self.assertIn("内置 Agent", r.text)
+            self.assertNotIn("安装命令</button><form", r.text)
+            result = panel.local_sync("", "")
+            panel.local_sync(result["rev"], "")
+            self.assertEqual(c.get("/api/status").json["states"]["local"], "已同步")
+            self.assertEqual(c.post("/sync").status_code, 403)
+            with patch("panel.time.time", return_value=panel.status["local"][0] + 46):
+                self.assertEqual(c.get("/api/status").json["states"]["local"], "离线")
+            c.post(
+                "/",
+                data=dict(
+                    op="line",
+                    agent="local",
+                    csrf="test",
+                    name="test",
+                    kind="vless",
+                    role="relay",
+                    ip="192.0.2.1",
+                    port="443",
+                    sni="example.org",
+                ),
+            )
+            self.assertEqual(len(panel.local_sync("", "")["config"]["inbounds"]), 1)
+
     def test_panel(self):
         panel.app.config.update(
             TESTING=True, SECRET_KEY="test", HASH=panel.generate_password_hash("test")

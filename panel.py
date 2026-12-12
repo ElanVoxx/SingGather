@@ -1,4 +1,5 @@
 import re
+import agent
 from urllib.parse import urlsplit
 import json, os, secrets, sys, threading, time, hashlib
 from pathlib import Path
@@ -36,9 +37,9 @@ def enrollment_command(url, code):
         '(set -e; set -- bash; if [ "$(id -u)" != 0 ]; then '
         'command -v sudo >/dev/null || { echo "未安装 sudo，请切换到 root 后重试"; exit 1; }; '
         'set -- sudo bash; fi; "$@" -c \''
-        'set -e; if [[ -f /opt/singboxgather/agent/settings ]]; then '
+        "set -e; if [[ -f /opt/singboxgather/agent/settings ]]; then "
         'echo "发现已有 Agent 配置 /opt/singboxgather/agent/settings，未覆盖。请运行 docker ps -a --filter name=sg-agent 检查容器。"; exit 1; fi; '
-        'umask 077; f=$(mktemp); trap "rm -f -- \\\"\\$f\\\"" EXIT; '
+        'umask 077; f=$(mktemp); trap "rm -f -- \\"\\$f\\"" EXIT; '
         'curl -fsS --data "$1" "$2" -o "$f"; bash "$f"'
         f"' sg-agent code={code} {endpoint(url)}/install)"
     )
@@ -92,26 +93,60 @@ def headers(r):
     return r
 
 
+def heartbeat(nodes, id, rev, error):
+    cfg = config(nodes, id)
+    desired = digest(json.dumps(cfg, sort_keys=True))
+    state = "已同步" if rev == desired else "等待应用"
+    if error:
+        state = (
+            "应用失败，查看面板日志" if id == "local" else "应用失败，查看 Agent 日志"
+        )
+    status[id] = (time.time(), state, desired)
+    return dict(config=cfg, rev=desired)
+
+
 @app.post("/sync")
 def sync():
     key = digest(request.headers.get("Authorization", ""))
     with lock:
         nodes = read()
         for id, n in nodes.items():
-            if secrets.compare_digest(key, n.get("hash", "")):
-                cfg = config(nodes, id)
-                rev = digest(json.dumps(cfg, sort_keys=True))
-                state = "已同步" if request.form.get("rev") == rev else "等待应用"
-                if request.form.get("error"):
-                    state = "应用失败，查看 Agent 日志"
-                status[id] = (time.time(), state, rev)
-                return dict(config=cfg, rev=rev)
+            if id != "local" and secrets.compare_digest(key, n.get("hash", "")):
+                return heartbeat(
+                    nodes, id, request.form.get("rev"), request.form.get("error")
+                )
     abort(403)
+
+
+def local_sync(rev, error):
+    with lock:
+        nodes = read()
+        if "local" in nodes:
+            return heartbeat(nodes, "local", rev, error)
+
+
+def supervise_local():
+    while True:
+        try:
+            with lock:
+                enabled = "local" in read()
+            if enabled:
+                agent.main(local_sync)
+                for name in ("live.json", "new.json"):
+                    (root / "local" / name).unlink(missing_ok=True)
+        except Exception:
+            app.logger.exception("本机 Agent 异常")
+        time.sleep(2)
 
 
 def change(nodes, f):
     op = f["op"]
     id = secrets.token_hex(8)
+    if op == "local":
+        if "local" in nodes:
+            raise ValueError("本机已启用")
+        nodes["local"] = dict(name="面板本机", role="agent", local=True)
+        return
     if op == "delete":
         id = f["id"]
         if any(n.get("agent") == id or n.get("target") == id for n in nodes.values()):
@@ -124,12 +159,16 @@ def change(nodes, f):
         address = endpoint(f["panel"])
         if op == "reissue":
             id = f["id"]
-            if nodes[id]["role"] != "agent":
+            if id == "local" or nodes[id]["role"] != "agent":
                 raise ValueError("请选择服务器")
             nodes[id]["panel"] = address
             return id
     name = f["name"].strip()
-    if not 0 < len(name) <= 60 or any(n["name"] == name for n in nodes.values()):
+    if (
+        name == "面板本机"
+        or not 0 < len(name) <= 60
+        or any(n["name"] == name for n in nodes.values())
+    ):
         raise ValueError("名称为空、过长或重复")
     if op == "agent":
         nodes[id] = dict(name=name, role="agent", panel=address)
@@ -157,6 +196,33 @@ def change(nodes, f):
     nodes[id] = dict(
         name=name, role=f["role"], agent=agent, target=target, inbound=i, outbound=o
     )
+
+
+def server_states(nodes):
+    states = {}
+    for id, n in nodes.items():
+        if n["role"] == "agent":
+            t, s, r = status.get(id, (0, "", ""))
+            states[id] = (
+                "离线"
+                if time.time() - t > 45
+                else (
+                    s
+                    if digest(json.dumps(config(nodes, id), sort_keys=True)) == r
+                    else "待下发"
+                )
+            )
+    seen = {id: int(time.time() - status[id][0]) for id in states if id in status}
+    return states, seen
+
+
+@app.get("/api/status")
+def api_status():
+    if not session.get("admin"):
+        abort(403)
+    with lock:
+        states, seen = server_states(read())
+        return dict(states=states, seen=seen)
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -192,26 +258,14 @@ def index():
                 code = secrets.token_urlsafe(32)
                 tickets[key] = (digest(code), time.time() + 600)
                 url = nodes[key]["panel"]
-                command = enrollment_command(url,code)
+                command = enrollment_command(url, code)
             except (ValueError, KeyError, UnicodeError) as e:
                 error = (
                     str(e)
                     if type(e) == ValueError and str(e).isascii() is False
                     else "参数错误，请检查链接、地址和选项"
                 )
-        states = {}
-        for id, n in nodes.items():
-            if n["role"] == "agent":
-                t, s, r = status.get(id, (0, "", ""))
-                states[id] = (
-                    "离线"
-                    if time.time() - t > 45
-                    else (
-                        s
-                        if digest(json.dumps(config(nodes, id), sort_keys=True)) == r
-                        else "待下发"
-                    )
-                )
+        states, seen = server_states(nodes)
         return render_template(
             "index.html",
             nodes=nodes,
@@ -222,9 +276,7 @@ def index():
             default_url=next(
                 (n["panel"] for n in reversed(nodes.values()) if "panel" in n), ""
             ),
-            seen={
-                id: int(time.time() - status[id][0]) for id in states if id in status
-            },
+            seen=seen,
         )
 
 
@@ -243,4 +295,5 @@ if __name__ == "__main__":
         from waitress import serve
 
         app.config.update(json.loads(auth.read_text()))
+        threading.Thread(target=supervise_local, daemon=True).start()
         serve(app, host="127.0.0.1", port=int(os.getenv("PORT", "8090")))

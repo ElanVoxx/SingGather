@@ -19,18 +19,19 @@
 <aside>{{brand()}}{% for k,v in pages.items() %}<a href="/?page={{k}}" class="{{'active' if k==page}}">{{icon(k)}}{{v}}</a>{% endfor %}<form method=post>{{action('logout')}}<button>退出登录</button></form></aside>
 <main><header><div><small>管理控制台　/　{{pages[page]}}</small><h1>{{pages[page]}}</h1></div><div>
 {% if page=='nodes' %}<button class=soft onclick="showBox('urlBox')">导入 URL</button> <button onclick="showBox('lineBox')">＋ 新建节点</button>
-{% else %}<button class=soft onclick="location.href='/?page={{page}}'">↻ 刷新</button> <button onclick="server()">＋ 添加服务器</button>{% endif %}</div></header>
+{% else %}<button class=soft onclick="location.href='/?page={{page}}'">↻ 刷新</button> {% if 'local' not in nodes %}<form style="display:inline" method=post onsubmit="return confirm('在面板容器内启用本机节点。若本机已有独立 Agent，请勿重复绑定相同端口。')">{{action('local')}}<button class=soft>启用本机</button></form> {% endif %}<button onclick="server()">＋ 添加服务器</button>{% endif %}</div></header>
 {% if error %}<p class=error>{{error}}</p>{% endif %}
+{% if page!='nodes' %}<small id=refreshState>每 5 秒自动刷新心跳</small>{% endif %}
 {% if command %}<section class=pad><h2>在目标 VPS 执行一次</h2><p class=notice>root 直接执行，普通用户自动使用 sudo。命令 10 分钟内有效，下载一次即失效，请勿分享。安装后约 10 秒可看到心跳。</p><textarea readonly id=cmd>{{command}}</textarea><button onclick="copyText(this,'cmd')">复制安装命令</button> <a class=link href="/?page=servers">查看服务器 →</a></section>{% endif %}
-{% if page=='overview' %}<div class=stats>{% for i,title,count,hint,dst in [('servers','服务器',states|length,'已登记的 VPS','servers'),('pulse','在线服务器',online,(states|length-online)~' 台离线','servers'),('nodes','入口 / 中转',relays|length,'含本机直出','nodes'),('exit','落地节点',exits|length,'含 URL 节点','nodes')] %}<a class=card href="/?page={{dst}}">{{icon(i)}}{{title}}<b>{{count}}</b><small>{{hint}}</small></a>{% endfor %}</div>{% endif %}
+{% if page=='overview' %}<div class=stats>{% for i,title,count,hint,dst in [('servers','服务器',states|length,'已登记的 VPS','servers'),('pulse','在线服务器',online,(states|length-online)~' 台离线','servers'),('nodes','入口 / 中转',relays|length,'含本机直出','nodes'),('exit','落地节点',exits|length,'含 URL 节点','nodes')] %}<a class=card id="card-{{i}}" href="/?page={{dst}}">{{icon(i)}}{{title}}<b>{{count}}</b><small>{{hint}}</small></a>{% endfor %}</div>{% endif %}
 {% macro remove(id) %}<form method=post onsubmit="return confirm('确认删除？删除服务器前，请先卸载远端 Agent。')">{{action('delete')}}<input type=hidden name=id value="{{id}}"><button class=danger>删除</button></form>{% endmacro %}
 {% for group in ['servers','nodes'] if page in ['overview',group] %}
 {% set machines=group=='servers' %}{% set total=states|length if machines else relays|length+exits|length %}
 <section><div class="pad row"><h2>{{'服务器状态' if machines else '节点列表'}}　<small>{{total}} 条</small></h2>{% if page=='overview' %}<a class=link href="/?page={{group}}">全部{{pages[group]}} →</a>{% else %}<input class=search type=search placeholder="搜索{{pages[group]}}…" oninput="filterRows(this)">{% endif %}</div>
 {% if not total %}<div class=empty>{{icon(group)}}<h2>暂无{{pages[group]}}</h2>{{'添加 VPS，复制命令即可接入 Agent。' if machines else '在服务器上创建入口，或导入已有的落地链接。'}}<br><button class=soft onclick="{{'server()' if machines else "showBox('lineBox')"}}">{{'接入第一台服务器' if machines else '新建节点'}}</button></div>
 {% else %}<div class=scroll><table><thead><tr>{% for col in (['服务器','同步状态','最近心跳','节点数',''] if machines else ['节点 / 服务器','角色','协议','监听 / 目标地址','落地','']) %}<th>{{col}}</th>{% endfor %}</tr></thead><tbody>
-{% for id,n in nodes.items()|reverse if (n.role=='agent')==machines %}{% if page!='overview' or loop.index<=5 %}<tr><td><b>{{n.name}}</b>{% if not machines %}<br><small>{{nodes[n.agent].name if n.agent else 'URL 导入'}}</small>{% endif %}</td>
-{% if machines %}<td><span class="badge {{'gray' if states[id]=='离线' else 'warn' if states[id]!='已同步'}}">● {{states[id]}}</span></td><td>{{(seen[id]~' 秒前') if id in seen else '暂无心跳'}}</td><td>{{nodes.values()|selectattr('agent','defined')|selectattr('agent','eq',id)|list|length}}</td><td><button class=link onclick="showBox('lineBox','{{id}}')">新建节点</button>{% if page!='overview' %}<button class=link onclick="server('{{id}}','{{n.panel|default('')}}')">安装命令</button>{{remove(id)}}{% endif %}</td>
+{% for id,n in nodes.items()|reverse if (n.role=='agent')==machines %}{% if page!='overview' or loop.index<=5 %}<tr><td><b>{{n.name}}</b>{% if id=='local' %}<br><small>内置 Agent</small>{% endif %}{% if not machines %}<br><small>{{nodes[n.agent].name if n.agent else 'URL 导入'}}</small>{% endif %}</td>
+{% if machines %}<td><span data-state="{{id}}" class="badge {{'gray' if states[id]=='离线' else 'warn' if states[id]!='已同步'}}">● {{states[id]}}</span></td><td data-seen="{{id}}">{{(seen[id]~' 秒前') if id in seen else '暂无心跳'}}</td><td>{{nodes.values()|selectattr('agent','defined')|selectattr('agent','eq',id)|list|length}}</td><td><button class=link onclick="showBox('lineBox','{{id}}')">新建节点</button>{% if page!='overview' %}{% if id!='local' %}<button class=link onclick="server('{{id}}','{{n.panel|default('')}}')">安装命令</button>{% endif %}{{remove(id)}}{% endif %}</td>
 {% else %}<td><span class="badge {{'gray' if n.role=='exit'}}">{{'落地' if n.role=='exit' else '入口'}}</span></td><td>{{{'vless':'VLESS · REALITY','shadowsocks':'SS2022','socks':'SOCKS5'}[n.outbound.type]}}</td><td>{{'['~n.outbound.server~']' if ':' in n.outbound.server else n.outbound.server}}:{{n.outbound.server_port}}</td><td>{{nodes[n.target].name if n.target else '直出' if n.agent else '—'}}</td><td>{% if n.agent %}<button class=link onclick="showBox('cfg{{id}}')">配置</button><dialog id="cfg{{id}}">{{close()}}<h2>{{n.name}} · 客户端出站</h2><textarea rows=13 readonly id="text{{id}}">{{n.outbound|tojson(indent=2)}}</textarea><button onclick="copyText(this,'text{{id}}')">复制配置</button></dialog>{% endif %}{% if page!='overview' %}{{remove(id)}}{% endif %}</td>{% endif %}</tr>{% endif %}{% endfor %}
 </tbody></table></div>{% endif %}</section>{% endfor %}</main>
 <dialog id=serverBox>{{close()}}<h2 id=serverTitle></h2><form method=post action="/?page=servers" id=serverForm>{{action('agent')}}<input type=hidden name=id><div id=serverName>{{name()}}</div>面板地址（自动识别，可修改）<input name=panel type=url required placeholder="https://sync.example.com" value="{{default_url}}"><small>需要 HTTPS 反代 /install 和 /sync，地址不含路径。重新生成后，旧安装命令失效；新命令被下载时旧 Agent 将断开。</small><button>生成一次性安装命令</button></form></dialog>
@@ -57,4 +58,24 @@ function update(){const {role,kind,ip,method,sni,target,agent}=line.elements,lan
 if(line){line.oninput=update;update()}
 function filterRows(el){for(const row of el.closest('section').querySelectorAll('tbody tr'))row.hidden=!row.textContent.toLowerCase().includes(el.value.trim().toLowerCase())}
 async function copyText(btn,id){const el=byId(id);el.select();try{await navigator.clipboard.writeText(el.value);btn.textContent='已复制'}catch{btn.textContent='已选中，请手动复制'}}
+async function refreshStatus(){
+ const label=byId('refreshState');if(!label||document.hidden)return;
+ try{
+  const r=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(4500)});
+  if(r.status===403){label.textContent='登录已过期，请重新登录';return}
+  if(!r.ok)throw Error();
+  const {states,seen}=await r.json();
+  for(const el of document.querySelectorAll('[data-state]')){
+   const state=states[el.dataset.state]||'已移除';
+   el.textContent='● '+state;el.className='badge '+(state==='已同步'?'':state==='离线'?'gray':'warn');
+  }
+  for(const el of document.querySelectorAll('[data-seen]')){
+   const age=seen[el.dataset.seen];el.textContent=age===undefined?'暂无心跳':age+' 秒前';
+  }
+  const card=byId('card-pulse'),all=Object.values(states),off=all.filter(s=>s==='离线').length;
+  if(card){card.querySelector('b').textContent=all.length-off;card.querySelector('small').textContent=off+' 台离线';byId('card-servers').querySelector('b').textContent=all.length}
+  label.textContent='心跳更新于 '+new Date().toLocaleTimeString()+' · 每 5 秒刷新';
+ }catch{label.textContent='心跳刷新失败，当前显示上次状态'}
+}
+setInterval(refreshStatus,5000);
 </script>{% endif %}</body></html>
