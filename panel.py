@@ -6,7 +6,7 @@ import secrets
 import sys
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from functools import lru_cache
 from ipaddress import ip_address
 from pathlib import Path
@@ -31,7 +31,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="0.1.0-beta.1",
+    APP_VERSION="0.1.0-beta.2",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -44,6 +44,54 @@ status = {}
 addresses = {}
 cores = {}
 tickets = {}
+
+
+events = deque(maxlen=300)
+confirmed = {}
+last_reports = {}
+retries = {}
+REASONS = {
+    "port_busy": "监听端口已被占用，请核对节点端口及 Caddy 等服务。",
+    "bad_ip": "监听地址不属于本机，请检查网卡实际 IP。",
+    "permission": "权限不足，请检查监听端口及数据目录权限。",
+    "unknown_field": "核心不支持配置字段，请检查 sing-box 版本。",
+    "invalid_key": "密钥不符合协议要求。",
+    "dns": "域名解析失败。",
+    "refused": "目标拒绝连接。",
+    "network": "网络不可达。",
+    "check": "sing-box check 未通过，请查看容器日志。",
+    "timeout": "配置检查超过 15 秒。",
+    "io": "读写配置或启动核心失败。",
+    "crash": "sing-box 进程意外退出。",
+    "start": "sing-box 启动失败。",
+    "apply": "配置未能应用，请查看容器日志。",
+}
+
+
+def log_event(id, name, message, level="info"):
+    events.appendleft(
+        dict(at=int(time.time()), server=id, name=name, message=message, level=level)
+    )
+
+
+def clear_runtime(id):
+    for table in (status, cores, addresses, confirmed, last_reports, retries):
+        table.pop(id, None)
+
+
+def masked(value):
+    if isinstance(value, dict):
+        return {
+            k: (
+                "***"
+                if k in {"password", "private_key", "uuid", "short_id", "username"}
+                else masked(v)
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [masked(v) for v in value]
+    return value
 
 
 def endpoint(value):
@@ -79,7 +127,8 @@ def install():
                 nodes[id]["hash"] = digest(token)
                 save(store, nodes)
                 tickets.pop(id)
-                status.pop(id, None)
+                clear_runtime(id)
+                log_event(id, nodes[id]["name"], "Agent 已兑换接入凭证，等待首次心跳")
                 return token, 200, {"Content-Type": "text/plain; charset=utf-8"}
     abort(403)
 
@@ -175,10 +224,74 @@ def heartbeat(nodes, id, rev, error, report=None):
     else:
         cores.pop(id, None)
     cfg, desired = desired_config(nodes, id)
-    state = "已同步" if rev == desired else "等待应用"
-    if error:
-        state = (
-            "应用失败，查看面板日志" if id == "local" else "应用失败，查看 Agent 日志"
+    applied = report.get("applied_generation")
+    generation = nodes[id].get("generation", 0)
+    paused = nodes[id].get("paused", False)
+    matches = rev == desired and (applied is None or str(applied) == str(generation))
+    if state in ("running", "paused") and (state == "paused") != paused:
+        matches = False
+    if state in ("starting", "failed"):
+        matches = False
+    stale_error = (
+        error
+        and report.get("failed_rev")
+        and (
+            report["failed_rev"] != desired
+            or str(report.get("failed_generation")) != str(generation)
+        )
+    )
+    if (
+        id in retries
+        and error
+        and not report.get("failed_rev")
+        and retries[id] == generation
+    ):
+        # Legacy Agents acknowledge on the next poll; ignore only the initial stale report.
+        stale_error = True
+        retries.pop(id, None)
+    if id in retries and applied is None and report.get("core_state") and not error:
+        matches = False
+    if not error and applied is None and id in retries:
+        retries.pop(id, None)
+    if (
+        rev
+        and rev == desired
+        and state in ("running", "paused", None)
+        and (not error or state == "running")
+    ):
+        if confirmed.get(id, {}).get("rev") != rev:
+            confirmed[id] = dict(rev=rev, config=masked(cfg))
+    if error and not stale_error:
+        state = "应用失败"
+        reason = REASONS.get(report.get("reason") or error, REASONS["apply"])
+        node = nodes.get(report.get("failed_tag"))
+        if node and node.get("agent") == id:
+            inbound = node["inbound"]
+            reason = f"{node['name']}（{inbound['listen']} 端口 {inbound['listen_port']}）· {reason}"
+        if rev and rev != desired and report.get("core_state") == "running":
+            reason += " 仍在运行之前的配置。"
+        retries.pop(id, None)
+    elif matches and not stale_error:
+        state = "已同步"
+        reason = "配置已保存，核心保持暂停。" if paused else "Agent 已确认配置。"
+        retries.pop(id, None)
+    else:
+        state = "等待应用"
+        reason = "目标配置已下发，等待 Agent 确认。"
+    changed_reason = last_reports.get(id, {}).get("reason") != reason
+    last_reports[id] = dict(rev=rev, reason=reason)
+    previous = status.get(id)
+    if (
+        not previous
+        or time.time() - previous[0] > 45
+        or previous[1:] != (state, desired)
+        or changed_reason
+    ):
+        log_event(
+            id,
+            nodes[id]["name"],
+            f"{state} · {desired[:10]} · {reason}",
+            "error" if state == "应用失败" else "info",
         )
     status[id] = (time.time(), state, desired)
     return dict(
@@ -229,6 +342,10 @@ def supervise_local():
                 for name in ("live.json", "new.json", "paused"):
                     (root / "local" / name).unlink(missing_ok=True)
         except Exception:
+            with lock:
+                log_event(
+                    "local", "面板本机", "内置 Agent 异常退出，正在重新启动。", "error"
+                )
             app.logger.exception("本机 Agent 异常")
         time.sleep(2)
 
@@ -247,6 +364,7 @@ def change(nodes, f):
         ):
             raise ValueError("请先更新 Agent 并等待心跳")
         n["paused"] = cmd == "pause"
+        retries.pop(id, None)
         if cmd == "restart":
             n["generation"] = n.get("generation", 0) + 1
         return
@@ -296,9 +414,7 @@ def change(nodes, f):
         if any(n.get("agent") == id or n.get("target") == id for n in nodes.values()):
             raise ValueError("请先删除引用它的线路")
         tickets.pop(id, None)
-        status.pop(id, None)
-        addresses.pop(id, None)
-        cores.pop(id, None)
+        clear_runtime(id)
         del nodes[id]
         return
     if op in ("agent", "reissue"):
@@ -484,6 +600,64 @@ def hardware_stats():
     return hardware.snapshot()
 
 
+@app.get("/api/logs")
+def logs():
+    if not session.get("admin"):
+        abort(403)
+    with lock:
+        return dict(events=list(events))
+
+
+@app.get("/api/config/<id>")
+def view_config(id):
+    if not session.get("admin"):
+        abort(403)
+    with lock:
+        nodes = snapshot()
+        if nodes.get(id, {}).get("role") != "agent":
+            abort(404)
+        cfg, rev = desired_config(nodes, id)
+        states, seen = server_states(nodes)
+        previous = confirmed.get(id)
+        report = last_reports.get(id, {})
+        return dict(
+            name=nodes[id]["name"],
+            state=states[id],
+            seen=seen.get(id),
+            core=cores.get(id, {}).get("state"),
+            reason=report.get("reason"),
+            reported=report.get("rev"),
+            current=(
+                previous if previous and previous["rev"] == report.get("rev") else None
+            ),
+            target=dict(config=masked(cfg), rev=rev),
+        )
+
+
+@app.post("/api/retry/<id>")
+def retry(id):
+    if (
+        not session.get("admin")
+        or not session.get("csrf")
+        or request.form.get("csrf") != session.get("csrf")
+    ):
+        abort(403)
+    with lock:
+        nodes = read()
+        if nodes.get(id, {}).get("role") != "agent":
+            abort(404)
+        n = nodes[id]
+        if id in retries:
+            return dict(queued=True)
+        n["generation"] = n.get("generation", 0) + 1
+        save(store, nodes)
+        retries[id] = n["generation"]
+        if id in status:
+            status[id] = (status[id][0], "待下发", status[id][2])
+        log_event(id, n["name"], "已请求重新下发，等待下一次心跳。")
+        return dict(queued=True)
+
+
 @app.get("/api/status")
 def api_status():
     if not session.get("admin"):
@@ -515,7 +689,7 @@ def index():
         return redirect("/")
     with lock:
         page = request.args.get("page", "overview")
-        if page not in ("overview", "servers", "nodes"):
+        if page not in ("overview", "servers", "nodes", "logs"):
             abort(404)
         command = error = None
         if request.method == "POST":
@@ -523,6 +697,16 @@ def index():
                 nodes = read()
                 key = change(nodes, f)
                 save(store, nodes)
+                if f.get("op") == "control":
+                    ident = f["id"]
+                    operation = {"pause": "暂停", "resume": "启动", "restart": "重启"}[
+                        f["cmd"]
+                    ]
+                    log_event(
+                        ident, nodes[ident]["name"], f"已请求{operation} sing-box。"
+                    )
+                    if ident in status:
+                        status[ident] = (status[ident][0], "待下发", status[ident][2])
                 if not key:
                     return redirect("/?page=" + page)
                 code = secrets.token_urlsafe(32)

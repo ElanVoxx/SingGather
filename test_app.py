@@ -531,6 +531,92 @@ class Cases(unittest.TestCase):
             self.assertEqual(start.call_count, 4)
             self.assertEqual(events[-1], ("bad", ""))
 
+    def test_config_logs_and_retry(self):
+        from collections import deque
+
+        import agent
+
+        panel.app.config.update(TESTING=True, SECRET_KEY="test")
+        c = panel.app.test_client()
+        with tempfile.TemporaryDirectory() as d, patch.object(
+            panel, "store", Path(d) / "nodes.json"
+        ), patch.multiple(
+            panel,
+            events=deque(maxlen=300),
+            confirmed={},
+            retries={},
+            status={},
+            cores={},
+            last_reports={},
+        ):
+            nodes = {"a": dict(name="VPS", role="agent", hash=panel.digest("secret"))}
+            panel.change(nodes, line())
+            tag = list(nodes)[-1]
+            panel.save(panel.store, nodes)
+            for path in ("/api/logs", "/api/config/a"):
+                self.assertEqual(c.get(path).status_code, 403)
+            with c.session_transaction() as sess:
+                sess.update(admin=True, csrf="test")
+            self.assertEqual(c.post("/api/retry/a").status_code, 403)
+            self.assertIn("面板日志", c.get("/?page=logs").text)
+            self.assertIsNone(c.get("/api/config/a").json["current"])
+
+            def sync(**report):
+                return c.post(
+                    "/sync",
+                    data=dict(core_state="running", **report),
+                    headers={"Authorization": "secret"},
+                )
+
+            old = sync().json["rev"]
+            sync(rev=old, applied_generation=0)
+            panel.change(nodes, line(op="edit", id=tag, port="8443"))
+            panel.save(panel.store, nodes)
+            cfg = panel.config(nodes, "a")
+            msg = "listen tcp 192.0.2.1:8443: bind: address already in use"
+            self.assertEqual(agent.affected_tag(msg, cfg), tag)
+            new = sync(rev=old).json["rev"]
+            bad = dict(
+                rev=old,
+                error="apply",
+                failed_rev=new,
+                failed_generation=0,
+                reason=agent.failure_reason(msg, "start"),
+                failed_tag=tag,
+            )
+            sync(**bad)
+            sync(**bad)
+            data = c.get("/api/config/a").json
+            self.assertEqual(
+                data["current"]["config"]["inbounds"][0]["listen_port"], 443
+            )
+            self.assertEqual(
+                data["target"]["config"]["inbounds"][0]["listen_port"], 8443
+            )
+            self.assertNotIn(
+                nodes[tag]["inbound"]["tls"]["reality"]["private_key"], json.dumps(data)
+            )
+            errors = [
+                e for e in c.get("/api/logs").json["events"] if e["level"] == "error"
+            ]
+            self.assertEqual(len(errors), 1)
+            self.assertIn("端口已被占用", errors[0]["message"])
+            self.assertIn("8443", errors[0]["message"])
+            for _ in range(2):
+                self.assertTrue(
+                    c.post("/api/retry/a", data={"csrf": "test"}).json["queued"]
+                )
+            self.assertEqual(c.get("/api/status").json["states"]["a"], "待下发")
+            self.assertEqual(sync(**bad).json["generation"], 1)
+            self.assertEqual(c.get("/api/status").json["states"]["a"], "等待应用")
+            self.assertEqual(sync(rev=new, applied_generation=1).status_code, 204)
+            self.assertEqual(c.get("/api/config/a").json["current"]["rev"], new)
+            nodes = panel.read()
+            nodes["a"]["paused"] = True
+            panel.save(panel.store, nodes)
+            c.post("/api/retry/a", data={"csrf": "test"})
+            self.assertTrue(sync(rev=new, applied_generation=1).json["paused"])
+
     def test_release_assets(self):
         client = panel.app.test_client()
         self.assertEqual(client.get("/healthz").status_code, 204)

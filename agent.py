@@ -1,8 +1,12 @@
 import json
 import os
+import re
 import socket
 import subprocess
+import sys
+import threading
 import time
+from collections import deque
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -15,12 +19,66 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class CoreFailure(RuntimeError):
+    def __init__(self, output):
+        super().__init__(failure_reason(output, "start"))
+        self.output = output
+
+
+def affected_tag(output, config):
+    for inbound in config["inbounds"]:
+        host = inbound["listen"]
+        port = inbound["listen_port"]
+        address = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        if (
+            re.search(re.escape(address) + r"(?!\d)", output)
+            or f"[{inbound['tag']}]" in output
+        ):
+            return inbound["tag"]
+    return ""
+
+
+def failure_reason(output, default):
+    # Only diagnostic codes cross the wire; stderr can contain private key material.
+    text = output.lower()
+    for pattern, code in [
+        ("address already in use", "port_busy"),
+        ("cannot assign requested address", "bad_ip"),
+        ("permission denied", "permission"),
+        ("unknown field", "unknown_field"),
+        ("invalid key", "invalid_key"),
+        ("no such host", "dns"),
+        ("connection refused", "refused"),
+        ("network is unreachable", "network"),
+    ]:
+        if pattern in text:
+            return code
+    return default
+
+
+def capture_errors(pipe, tail):
+    with pipe:
+        for line in pipe:
+            tail.append(line[-1500:])
+            print(line, end="", file=sys.stderr, flush=True)
+
+
 def start(path):
     validate_config(json.loads(path.read_bytes()))
-    p = subprocess.Popen(["sing-box", "run", "-c", str(path)])
+    p = subprocess.Popen(
+        ["sing-box", "run", "-c", str(path)],
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    tail = deque(maxlen=12)
+    reader = threading.Thread(target=capture_errors, args=(p.stderr, tail), daemon=True)
+    reader.start()
     time.sleep(1)
     if p.poll() is not None:
-        raise RuntimeError("sing-box failed to start")
+        reader.join(timeout=1)
+        raise CoreFailure("".join(list(tail)))
     return p
 
 
@@ -107,6 +165,7 @@ def main(local_sync=None):
     rev = error = ""
     generation = None
     failed = None
+    reason = failed_tag = ""
     while True:
         try:
             if proc and proc.poll() is not None:
@@ -130,6 +189,13 @@ def main(local_sync=None):
                 else "running" if proc else "failed" if error else "starting"
             )
             report = dict(core_state=state, version=version)
+            if error == "apply" and reason:
+                report["reason"] = reason
+                if failed_tag:
+                    report["failed_tag"] = failed_tag
+            if failed:
+                report["failed_generation"] = failed[1]
+                report["failed_rev"] = failed[0]
             if generation is not None:
                 report["applied_generation"] = generation
             result = fetch(rev, error, **report)
@@ -151,17 +217,22 @@ def main(local_sync=None):
                 proc = None
                 error = ""
                 continue
-            restart = not hold and (
-                not proc
-                or paused.exists()
-                or (generation is not None and requested != generation)
+            restart = (generation is not None and requested != generation) or (
+                not hold and (not proc or paused.exists())
             )
             if rev != result["rev"] or restart:
                 failed = request_id
                 error = "apply"
+                reason = failed_tag = ""
                 tmp.write_text(json.dumps(result["config"]))
                 subprocess.run(
-                    ["sing-box", "check", "-c", str(tmp)], check=True, timeout=15
+                    ["sing-box", "check", "-c", str(tmp)],
+                    check=True,
+                    timeout=15,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                 )
                 previous = bool(proc)
                 stop(proc)
@@ -199,6 +270,21 @@ def main(local_sync=None):
                 print("Agent: 面板已确认心跳，配置已应用", flush=True)
             error = ""
         except Exception as exc:
+            if error == "apply" and not reason:
+                if isinstance(exc, CoreFailure):
+                    reason = str(exc)
+                    failed_tag = affected_tag(exc.output, result["config"])
+                elif isinstance(exc, subprocess.CalledProcessError):
+                    output = (exc.stderr or "") + (exc.stdout or "")
+                    reason = failure_reason(output, "check")
+                    failed_tag = affected_tag(output, result["config"])
+                    print(exc.stderr or exc.stdout, file=sys.stderr, flush=True)
+                elif isinstance(exc, subprocess.TimeoutExpired):
+                    reason = "timeout"
+                elif isinstance(exc, OSError):
+                    reason = "io"
+                elif failed and not reason:
+                    reason = "apply"
             if not local_sync:
                 ready.unlink(missing_ok=True)
                 if getattr(exc, "code", None) == 403:

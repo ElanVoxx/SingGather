@@ -1,3 +1,12 @@
+{% if page in ('servers','logs') %}
+<dialog id=configBox>{{close()}}
+<h2 id=configTitle>sing-box 配置</h2>
+<div class=configTabs><button id=currentConfig onclick="renderConfig('current')">上次确认</button><button id=targetConfig onclick="renderConfig('target')">面板目标</button></div>
+<p class=notice id=configSummary></p>
+<pre id=configJSON tabindex=0></pre>
+<div class=row><small>只读 · 密钥、UUID 和认证信息已脱敏</small><button class=soft id=copyConfig onclick="copyConfigText()">复制脱敏 JSON</button></div>
+</dialog>
+{% endif %}
 {% if page=='servers' %}
 <dialog id=versionBox>{{close()}}
 <h2>sing-box · 手动检测</h2><p id=versionResult class=notice></p><p id=versionGuide></p><small>检测不会安装或重启服务。请使用最新版安装脚本，更新时该机服务会短暂中断。</small>
@@ -33,7 +42,7 @@
 </form>
 </dialog>
 {% endif %}
-{% if page!='nodes' %}
+{% if page in ('servers','overview') %}
 <dialog id=serverBox>{{close()}}
 <h2 id=serverTitle></h2>
 <form method=post action="/?page=servers" id=serverForm>{{action('agent')}}
@@ -55,7 +64,7 @@
 </form>
 </dialog>
 {% endif %}
-{% if page!='overview' %}
+{% if page in ('servers','nodes') %}
 <dialog id=lineBox>{{close()}}
 <h2 id=lineTitle>新建节点</h2>{% if not states %}<p class=notice>请先接入一台服务器，或在节点页导入 URL 落地。</p><a class=link href="/?page=servers">前往服务器 →</a>{% else %}
 <form method=post action="/?page=nodes" id=lineForm>{{action('line')}}

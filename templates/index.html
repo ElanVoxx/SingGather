@@ -3,7 +3,7 @@
 <title>SingboxGather · 控制台</title>
 <link rel="stylesheet" href="{{url_for('static',filename='app.css')}}">
 </head><body>
-{% macro icon(i) %}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"><path d="{{ {'overview':'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','servers':'M3 3h18v7H3z M3 14h18v7H3z M6 6.5h3 M6 17.5h3','nodes':'M9 3h6v6H9z M3 16h6v5H3z M15 16h6v5h-6z M12 9v4 M6 16v-3h12v3','pulse':'M2 12h5l3-8 4 16 3-8h5','exit':'M14 4h6v6 M20 4L10 14 M10 5H4v15h15v-6'}[i] }}"/></svg>{% endmacro %}
+{% macro icon(i) %}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"><path d="{{ {'logs':'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5','overview':'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','servers':'M3 3h18v7H3z M3 14h18v7H3z M6 6.5h3 M6 17.5h3','nodes':'M9 3h6v6H9z M3 16h6v5H3z M15 16h6v5h-6z M12 9v4 M6 16v-3h12v3','pulse':'M2 12h5l3-8 4 16 3-8h5','exit':'M14 4h6v6 M20 4L10 14 M10 5H4v15h15v-6'}[i] }}"/></svg>{% endmacro %}
 {% macro action(op) %}
 <input type=hidden name=csrf value="{{session.csrf}}">
 <input type=hidden name=op value="{{op}}">{% endmacro %}
@@ -20,7 +20,7 @@
 </form>
 </section>
 {% else %}
-{% set pages={'overview':'概览','servers':'服务器','nodes':'节点'} %}
+{% set pages={'overview':'概览','servers':'服务器','nodes':'节点','logs':'面板日志'} %}
 {% set relays=nodes.values()|selectattr('role','eq','relay')|list %}{% set exits=nodes.values()|selectattr('role','eq','exit')|list %}
 {% set online=states|length-states.values()|select('eq','离线')|list|length %}
 <aside>{{brand()}}{% for k,v in pages.items() %}<a href="/?page={{k}}" class="{{'active' if k==page}}">{{icon(k)}}{{v}}</a>{% endfor %}
@@ -30,7 +30,9 @@
 {% macro grip() %}<span class=grip title="拖动排序，松开自动保存"></span>{% endmacro %}
 <div id=sortNotice role=status hidden></div><main><div id=navMessage></div>
 <header><div><small>管理控制台　/　{{pages[page]}}</small><h1>{{pages[page]}}</h1></div><div>
-{% if page=='nodes' %}
+{% if page=='logs' %}
+<button class=soft onclick="refreshLogs()">↻ 刷新日志</button>
+{% elif page=='nodes' %}
 <button id=addUrl onclick="showBox('urlBox')">＋ 导入 URL</button>
 <button hidden id=addNode onclick="showBox('lineBox')">＋ 新建节点</button>
 {% else %}
@@ -40,7 +42,7 @@
 </form> {% endif %}
 <button onclick="server()">＋ 添加服务器</button>{% endif %}</div></header>
 {% if error %}<p class=error>{{error}}</p>{% endif %}
-{% if page!='nodes' %}<small id=refreshState>每 5 秒刷新</small>{% endif %}{% if page=='servers' %} <small title="待下发：等待 Agent 拉取最新配置。等待应用：已收到拉取请求，尚未收到新版本的应用确认。已同步：运行版本与面板一致。">ⓘ 同步状态说明</small>{% endif %}
+{% if page in ('servers','overview') %}<small id=refreshState>每 5 秒刷新</small>{% endif %}{% if page=='servers' %} <small title="待下发：等待 Agent 拉取最新配置。等待应用：已收到拉取请求，尚未收到新版本的应用确认。已同步：运行版本与面板一致。">ⓘ 同步状态说明</small>{% endif %}
 {% if command %}
 <section class=pad>
 <h2>在目标 VPS 执行一次</h2><p class=notice>root 直接执行，普通用户自动使用 sudo。命令 10 分钟内有效，下载一次即失效，请勿分享。安装后约 10 秒可看到心跳。</p>
@@ -72,7 +74,19 @@
 </form></div></div>
 {% endmacro %}
 {% include 'monitor.html' %}
-{% if page!='overview' %}
+{% if page=='logs' %}
+<section class=pad>
+<div class=row><h2>同步与核心事件</h2><small id=logTime>每 5 秒刷新</small></div>
+<div class=logTools>
+<select id=logServer aria-label="服务器" onchange="refreshLogs()"><option value="">全部服务器</option>{% for id in states %}<option value="{{id}}">{{nodes[id].name}}</option>{% endfor %}</select>
+<select id=logLevel aria-label="日志级别" onchange="refreshLogs()"><option value="">全部级别</option><option value=error>仅错误</option></select>
+<button class=soft id=logRetry onclick="retryConfig(byId('logServer').value,this)" hidden>重新下发</button>
+<button class=soft id=logConfig onclick="viewConfig(byId('logServer').value)" hidden>查看配置</button>
+</div>
+<p class=muted>仅保留本次面板启动以来最近 300 条状态变化，不记录密钥或完整终端输出。日志时间使用浏览器时区。</p>
+</section>
+<section><div class=scroll><table class=logTable><thead><tr><th>时间</th><th>服务器</th><th>级别</th><th>详情</th></tr></thead><tbody id=logRows></tbody></table></div><p class=empty id=logEmpty>正在读取日志…</p></section>
+{% elif page!='overview' %}
 {% set group=page %}
 {% set machines=group=='servers' %}{% set total=states|length if machines else relays|length+exits|length %}
 <section><div class="pad row">
@@ -88,11 +102,13 @@
 <td>
 <div class=identity>{{grip()}}<div><b>{{n.name}}</b>{% if id=='local' %}<small>内置 Agent</small>{% endif %}{% if not machines %}<small>{{nodes[n.agent].name if n.agent else 'URL 导入'}}</small>{% if n.note %}<small class=note>{{n.note}}</small>{% endif %}{% endif %}</div></div></td>
 {% if machines %}
-<td><span data-state="{{id}}" class="badge {{'gray' if states[id]=='离线' else 'warn' if states[id]!='已同步'}}">● {{states[id]}}</span></td>
+<td><a title="查看该服务器的面板日志" href="/?page=logs&amp;server={{id}}" data-state="{{id}}" class="badge {{'gray' if states[id]=='离线' else 'failed' if states[id]=='应用失败' else 'warn' if states[id]!='已同步'}}">● {{states[id]}}</a>
+<div class=syncOps><a href="/?page=logs&amp;server={{id}}">日志</a><button class=link onclick="retryConfig('{{id}}',this)">重新下发</button></div></td>
 <td>{{core_control(id)}}</td>
 <td data-seen="{{id}}">{{(seen[id]~' 秒前') if id in seen else '暂无心跳'}}</td>
 <td>{{counts[id]}}</td>
 <td>
+<button class=link onclick="viewConfig('{{id}}')">查看配置</button>
 <button class=link onclick="showBox('lineBox','{{id}}')">新建节点</button>
 <button class=link data-name="{{n.name}}" onclick="renameServer('{{id}}',this.dataset.name)">改名</button>{% if id!='local' %}
 <button class=link onclick="server('{{id}}','{{n.panel|default('')}}')">安装命令</button>{% endif %}{{remove(id)}}</td>

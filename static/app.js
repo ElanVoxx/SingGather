@@ -311,6 +311,7 @@ async function navigateTo(url, push = true) {
     for (const a of document.querySelectorAll('aside a')) a.classList.toggle('active', doc.querySelector(
       'aside a.active').getAttribute('href') === a.getAttribute('href'));
     if (push) history.pushState({}, '', url);
+    initLogs();
     selectTab(location.hash.slice(1));
     window.scrollTo(0, 0);
   } catch (err) {
@@ -469,7 +470,7 @@ async function refreshStatus() {
     for (const el of document.querySelectorAll('[data-state]')) {
       const state = states[el.dataset.state] || '已移除';
       el.textContent = '● ' + state;
-      el.className = 'badge ' + (state === '已同步' ? '' : state === '离线' ? 'gray' : 'warn');
+      el.className = 'badge ' + (state === '已同步' ? '' : state === '离线' ? 'gray' : state === '应用失败' ? 'failed' : 'warn');
     }
     for (const el of document.querySelectorAll('[data-seen]')) {
       const age = seen[el.dataset.seen];
@@ -551,6 +552,7 @@ async function refreshHardware() {
 
 
 function refreshView() {
+  if (byId('logRows')) return refreshLogs();
   refreshStatus();
   refreshHardware()
 }
@@ -558,3 +560,101 @@ setInterval(refreshView, 5000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) refreshView()
 });
+
+function initLogs() {
+  const select = byId('logServer');
+  if (!select) return;
+  const id = new URLSearchParams(location.search).get('server');
+  if (id && [...select.options].some(o => o.value === id)) select.value = id;
+  refreshLogs();
+}
+
+async function refreshLogs() {
+  const table = byId('logRows');
+  if (!table || document.hidden) return;
+  const id = byId('logServer').value, level = byId('logLevel').value;
+  byId('logRetry').hidden = byId('logConfig').hidden = !id;
+  try {
+    const r = await fetch('/api/logs', {cache:'no-store', signal:AbortSignal.timeout(4500)});
+    if (!r.ok) throw Error();
+    const {events} = await r.json();
+    if (table !== byId('logRows') || id !== byId('logServer').value || level !== byId('logLevel').value) return;
+    const rows = document.createDocumentFragment();
+    for (const item of events) {
+      if ((id && id !== item.server) || (level && level !== item.level)) continue;
+      const tr = document.createElement('tr');
+      if (item.level === 'error') tr.className = 'logError';
+      for (const value of [new Date(item.at * 1000).toLocaleString(),item.name,item.level==='error'?'错误':'信息',item.message]) {
+        const td = document.createElement('td');
+        td.textContent = value;
+        tr.append(td);
+      }
+      rows.append(tr);
+    }
+    table.replaceChildren(rows);
+    byId('logEmpty').hidden = !!table.children.length;
+    byId('logEmpty').textContent = '暂无匹配的日志。可选择服务器后重新下发配置。';
+    byId('logTime').textContent = '更新于 '+new Date().toLocaleTimeString()+' · 每 5 秒刷新';
+  } catch {
+    if (table === byId('logRows')) byId('logTime').textContent = '日志读取失败，请检查网络或重新登录';
+  }
+}
+
+async function retryConfig(id,btn) {
+  if (!id || !confirm('重新下发这台服务器的目标配置？运行中的核心可能短暂断流，已暂停的核心将保持暂停。')) return;
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/retry/'+encodeURIComponent(id), {
+      method:'POST',body:new URLSearchParams({csrf:document.querySelector('[name=csrf]').value})
+    });
+    if (!r.ok) throw Error();
+    notice('已排队，等待 Agent 下次心跳');
+    refreshView();
+  } catch {notice('重新下发失败，请刷新页面后再试')}
+  finally {btn.disabled=false}
+}
+
+let configSnapshot;
+async function viewConfig(id) {
+  const box = byId('configBox');
+  configSnapshot = null;
+  byId('configTitle').textContent='sing-box 配置';
+  byId('configSummary').textContent='正在读取…';
+  byId('configJSON').textContent='';
+  byId('copyConfig').disabled=true;
+  box.dataset.server=id;
+  box.showModal();
+  try {
+    const r=await fetch('/api/config/'+encodeURIComponent(id),{cache:'no-store',signal:AbortSignal.timeout(8000)});
+    if (!r.ok) throw Error();
+    const data=await r.json();
+    if (box!==byId('configBox') || box.dataset.server!==id || !box.open) return;
+    configSnapshot=data;
+    byId('configTitle').textContent=data.name+' · sing-box 配置';
+    renderConfig('current');
+  } catch {
+    if (box===byId('configBox')) byId('configSummary').textContent='获取配置失败，请刷新页面后重试。';
+  }
+}
+function renderConfig(which) {
+  const d=configSnapshot;
+  if (!d) return;
+  const entry=d[which], current=which==='current';
+  byId('currentConfig').className=current?'':'soft';
+  byId('targetConfig').className=current?'soft':'';
+  byId('copyConfig').disabled=!entry;
+  const note=current ? (!entry?'没有匹配的已确认快照。请等待心跳，或查看面板目标配置。':
+    d.state==='离线'?'离线，仅展示最后确认的历史配置。':d.core==='paused'?'核心已暂停，此配置已保存但未运行。':
+    d.core!=='running'?'进程状态未确认，此处为上次确认记录。':d.current.rev===d.target.rev?'上报版本与目标一致。':'当前上报的配置与目标不一致。'):
+    '面板生成的目标配置，不代表已成功应用。';
+  byId('configSummary').textContent=[d.state,entry?.rev.slice(0,10),note].filter(Boolean).join(' · ');
+  const pre=byId('configJSON');
+  pre.textContent=entry?JSON.stringify(entry.config,null,2):'';
+  pre.scrollTop=0;
+  byId('copyConfig').textContent='复制脱敏 JSON';
+}
+async function copyConfigText(){
+  try {await navigator.clipboard.writeText(byId('configJSON').textContent);byId('copyConfig').textContent='已复制'}
+  catch {window.getSelection().selectAllChildren(byId('configJSON'));byId('copyConfig').textContent='已选中，请手动复制'}
+}
+initLogs();

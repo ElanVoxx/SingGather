@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import time
@@ -27,7 +28,7 @@ def request(path, data=None, token=None):
 
 
 def wait_for(condition):
-    for _ in range(40):
+    for _ in range(80):
         try:
             if condition():
                 return
@@ -50,6 +51,47 @@ def check():
     request("/?page=servers", dict(csrf=key, op="local"))
     wait_for(
         lambda: json.loads(request("/api/status")[1])["states"]["local"] == "已同步"
+    )
+    assert json.loads(request("/api/config/local")[1])["current"]
+    # A real bind conflict must restore the old core, then retry successfully.
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        request(
+            "/?page=nodes",
+            dict(
+                csrf=key,
+                op="line",
+                name="smoke-exit",
+                agent="local",
+                role="exit",
+                kind="shadowsocks",
+                ip="127.0.0.1",
+                port=port,
+            ),
+        )
+        wait_for(
+            lambda: json.loads(request("/api/status")[1])["states"]["local"]
+            == "应用失败"
+        )
+        diagnostic = json.loads(request("/api/config/local")[1])
+        assert diagnostic["current"]["config"]["inbounds"] == []
+        assert diagnostic["target"]["config"]["inbounds"][0]["password"] == "***"
+        assert "端口已被占用" in diagnostic["reason"], diagnostic["reason"]
+    request("/api/retry/local", dict(csrf=key))
+    wait_for(
+        lambda: json.loads(request("/api/status")[1])["states"]["local"] == "已同步"
+    )
+    assert (
+        json.loads(request("/api/config/local")[1])["current"]["config"]["inbounds"][0][
+            "listen_port"
+        ]
+        == port
+    )
+    assert any(
+        "重新下发" in row["message"]
+        for row in json.loads(request("/api/logs")[1])["events"]
     )
     _, page = request(
         "/?page=servers",
