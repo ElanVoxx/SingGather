@@ -1,0 +1,7 @@
+yaml/
+.venv/
+data/
+__pycache__/
+.env*
+*.zip
+*.exe

@@ -1,0 +1,24 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SingboxGather</title>
+<style>
+*{box-sizing:border-box}body{background:#f1f5f7;color:#142f41;font:15px/1.6 system-ui;margin:auto;padding:4vw;max-width:1200px}header,article{display:flex;gap:12px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}h2{font-size:18px;margin:0 0 14px}section{background:white;padding:22px;border-radius:16px;border:1px solid #dae4e7;margin:15px 0}main{display:grid;grid-template-columns: minmax(290px,1fr) minmax(0,2fr);gap:20px}input,select,button,textarea{padding:10px;border-radius:8px;font:inherit;border:1px solid #cbd9dc;width:100%;margin:4px 0 10px}button{background:#006e63;color:white;border:none;cursor:pointer}article{border-top:1px solid #edf1f4;padding:12px 0}article div{flex:1;overflow-wrap:anywhere}small{color:#55707d}article button,header button{color:#455967;background:#edf3f6;width:auto;margin:0}summary{cursor:pointer;color:#007269}strong{color:#b53823}code{overflow-wrap:anywhere}textarea{height:130px;font:13px monospace}@media(max-width:760px){main{display:block}}
+</style>
+{% macro action(op) %}<input type=hidden name=csrf value="{{session.csrf}}"><input type=hidden name=op value="{{op}}">{% endmacro %}
+{% macro name() %}<input name=name placeholder="唯一名称" maxlength=60 required>{% endmacro %}
+<header><h1>SingboxGather</h1>{% if session.admin %}<form method=post>{{action('logout')}}<button>退出登录</button></form>{% endif %}</header>
+{% if error %}<strong>{{error}}</strong>{% endif %}
+{% if not session.admin %}<section style="max-width:400px;margin:10vh auto"><h2>管理员登录</h2><form method=post>{{action('login')}}<input type=password name=password placeholder="管理密码" required><button>登录</button></form></section>
+{% else %}
+{% if key %}<section>在 VPS 上运行安装脚本，选择安装 Agent。令牌只显示一次，请妥善保存。<p><code>{{key}}</code></p><a href="/">完成</a></section>{% endif %}
+<main><aside><section><h2>接入服务器</h2><form method=post>{{action('agent')}}{{name()}}<button>生成 Agent 令牌</button></form><details><summary>导入 URL 落地</summary><form method=post>{{action('url')}}{{name()}}<input name=url required placeholder="ss:// 或 socks5://"><button>导入</button></form></details></section>
+<section><h2>新建线路</h2><form method=post>{{action('line')}}{{name()}}<select name=agent required><option value="">选择服务器</option>{% for id in states %}<option value="{{id}}">{{nodes[id].name}}</option>{% endfor %}</select>
+<select name=role id=role><option value=relay>入口 / 中转</option><option value=exit>落地</option></select>
+<input name=ip id=ip required placeholder="本机 IPv4 / IPv6 地址"><input name=port required type=number min=1 max=65535 placeholder="监听端口">
+<select name=kind id=kind><option value=vless>VLESS · REALITY</option><option value=shadowsocks>SS2022</option></select><small>IPv4 入口仅支持 VLESS · REALITY</small>
+<input name=sni id=sni placeholder="REALITY 握手域名"><select name=method id=method>{% for m in ['aes-256-gcm','aes-128-gcm','chacha20-poly1305'] %}<option>2022-blake3-{{m}}</option>{% endfor %}</select>
+<select name=target id=dest><option value="">本机直出</option>{% for id,n in nodes.items() if n.role=='exit' %}<option value="{{id}}">落地 · {{n.name}}</option>{% endfor %}</select><button>保存并下发</button></form></section></aside>
+<div>{% for role,title in [('agent','服务器'),('relay','入口 / 中转'),('exit','落地节点')] %}<section><h2>{{title}} {% if role=='agent' %} · <a href="/">刷新状态</a>{% endif %}</h2>
+{% for id,n in nodes.items() if n.role==role %}<article><div><b>{{n.name}}</b><br>{% if role=='agent' %}{{states[id]}}{% else %}<small>{{nodes[n.agent].name if n.agent else 'URL'}} · {{n.outbound.type}} · {{n.outbound.server}} : {{n.outbound.server_port}} → {{nodes[n.target].name if n.target else '直出'}}</small>{% if n.agent %}<details><summary>客户端 sing-box 出站</summary><textarea readonly onclick="this.select()">{{n.outbound|tojson(indent=2)}}</textarea></details>{% endif %}{% endif %}</div><form method=post onsubmit="return confirm('确认删除？删除 Agent 前请先卸载远端服务。')">{{action('delete')}}<input type=hidden name=id value="{{id}}"><button>删除</button></form></article>{% else %}<small>暂无记录</small>{% endfor %}</section>{% endfor %}</div></main>
+<script>
+function update(){const land=role.value==='exit', block=!land&&!ip.value.includes(':');kind.options[1].disabled=block;if(block)kind.value='vless';dest.hidden=dest.disabled=land;method.hidden=kind.value==='vless';sni.required=method.hidden;sni.hidden=!method.hidden}
+document.oninput=update;update()
+</script>{% endif %}</html>

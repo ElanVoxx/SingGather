@@ -1,0 +1,8 @@
+*
+!requirements.txt
+!core.py
+!agent.py
+!panel.py
+!test_app.py
+!templates/
+!templates/index.html

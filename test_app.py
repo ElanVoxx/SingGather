@@ -1,0 +1,117 @@
+import unittest, json, shutil, subprocess, base64, tempfile
+from pathlib import Path
+from unittest.mock import patch
+import panel
+from core import config, build, external, AES
+
+
+def line(**kwargs):
+    return dict(
+        dict(
+            op="line",
+            agent="a",
+            role="relay",
+            ip="192.0.2.1",
+            port="443",
+            kind="vless",
+            sni="example.org",
+            name="entry",
+            method=AES,
+        ),
+        **kwargs
+    )
+
+
+class Cases(unittest.TestCase):
+    def test_policy(self):
+        for ip in ("192.0.2.1", "::ffff:192.0.2.1", "::", "example.org"):
+            with self.assertRaises(ValueError):
+                build(line(kind="shadowsocks", ip=ip))
+        build(line(kind="shadowsocks", ip="2001:db8::1"))
+        build(line(role="exit", kind="shadowsocks"))
+
+    def test_links(self):
+        key = base64.b64encode(bytes(32)).decode()
+        auth = base64.urlsafe_b64encode((AES + ":" + key).encode()).decode().rstrip("=")
+        self.assertEqual(
+            external("ss://" + auth + "@[2001:db8::1]:443#test")["password"], key
+        )
+        self.assertEqual(
+            external("socks5://u:p%40ss@localhost:1080")["password"], "p@ss"
+        )
+        with self.assertRaises(ValueError):
+            external("ss://aes-128-gcm:abc@test:80")
+
+    def test_routes(self):
+        nodes = {"a": dict(role="agent", name="a"), "b": dict(role="agent", name="b")}
+        for idx, kind in enumerate(("vless", "shadowsocks")):
+            panel.change(
+                nodes,
+                line(
+                    name="exit" + kind,
+                    agent="b",
+                    role="exit",
+                    kind=kind,
+                    port=5000 + idx,
+                ),
+            )
+            target = list(nodes)[-1]
+            panel.change(
+                nodes,
+                line(
+                    name="relay" + kind,
+                    kind=kind,
+                    ip="2001:db8::1",
+                    port=6000 + idx,
+                    target=target,
+                ),
+            )
+            with self.assertRaises(ValueError):
+                panel.change(nodes, dict(op="delete", id=target))
+            with self.assertRaises(ValueError):
+                panel.change(nodes, line(name="bad", agent=target))
+        self.assertEqual(len(config(nodes, "a")["route"]["rules"]), 2)
+        if shutil.which("sing-box"):
+            with tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "test.json"
+                for agent in ("a", "b"):
+                    p.write_text(json.dumps(config(nodes, agent)))
+                    subprocess.run(["sing-box", "check", "-c", str(p)], check=True)
+
+    def test_panel(self):
+        panel.app.config.update(
+            TESTING=True, SECRET_KEY="test", HASH=panel.generate_password_hash("test")
+        )
+        c = panel.app.test_client()
+        with tempfile.TemporaryDirectory() as d, patch.object(
+            panel, "store", Path(d) / "nodes.json"
+        ):
+            self.assertEqual(c.get("/").status_code, 200)
+            with c.session_transaction() as s:
+                csrf = s["csrf"]
+            self.assertEqual(
+                c.post("/", data=dict(password="test", csrf=csrf)).status_code, 302
+            )
+            c.get("/")
+            with c.session_transaction() as s:
+                csrf = s["csrf"]
+            self.assertEqual(
+                c.post("/", data=dict(op="agent", name="demo")).status_code, 403
+            )
+            with patch("panel.secrets.token_urlsafe", return_value="token"):
+                self.assertEqual(
+                    c.post(
+                        "/", data=dict(op="agent", name="demo", csrf=csrf)
+                    ).status_code,
+                    200,
+                )
+            self.assertEqual(c.post("/sync").status_code, 403)
+            a = next(iter(panel.read()))
+            self.assertEqual(
+                c.post(
+                    "/", data=line(agent=a, csrf=csrf), follow_redirects=True
+                ).status_code,
+                200,
+            )
+            r = c.post("/sync", headers={"Authorization": "token"})
+            self.assertEqual(len(r.json["config"]["inbounds"]), 1)
