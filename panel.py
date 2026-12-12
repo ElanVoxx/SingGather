@@ -179,7 +179,7 @@ def index():
                 tickets[key] = (digest(code), time.time() + 600)
                 url = nodes[key]["panel"]
                 command = (
-                    "(set -e; umask 077; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; "
+                    "(set -e; [[ $EUID == 0 && ! -f /opt/singboxgather/agent/settings ]] || { echo 请使用root并确认未安装Agent; exit 1; }; umask 077; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; "
                     f"curl -fsS --data 'code={code}' '{url}/install' -o \"$f\"; bash \"$f\")"
                 )
             except (ValueError, KeyError, UnicodeError) as e:

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+generated=
 [[ $EUID == 0 ]] || { echo '请使用 root'; exit 1; }
 if [[ ${1:-} == --enroll ]]; then
   role=2
@@ -30,7 +31,7 @@ if [[ -z ${SG_IMAGE:-} && ! -f $src/Dockerfile ]]; then SG_IMAGE=ghcr.io/elanvox
 build(){
   if ! command -v docker >/dev/null; then
     apt-get update
-    apt-get install -y docker.io
+    DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
     systemctl enable --now docker
   fi
   if [[ -n ${SG_IMAGE:-} ]]; then

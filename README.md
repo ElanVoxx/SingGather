@@ -4,14 +4,14 @@
 
 ## Debian 13 快速安装
 
-用 root 在面板和每台 Agent 上分别执行。已有本地源码时直接在源码目录执行 `bash install.sh`。
+首次仅在面板 VPS 上以 root 执行。其他 VPS 使用面板生成的一次性命令。已有本地源码时直接在源码目录执行 `bash install.sh`。
 
 ```bash
 apt-get update && apt-get install -y git ca-certificates
 git clone https://github.com/ElanVoxx/SingboxGather.git /opt/sg-src && bash /opt/sg-src/install.sh
 ```
 
-选择服务（1 面板 / 2 Agent），再选 1 安装。缺少 Docker 时脚本尝试通过 apt 安装 docker.io。其他 Linux 需预装 Docker 和 Bash。默认本地构建，首次需要访问 Docker Hub、GHCR、Alpine 与 PyPI。再次执行 `bash /opt/sg-src/install.sh` 选择 2 拉取源码并更新、3 删除该服务容器与全部数据、4 重设面板密码并使旧登录失效。卸载不删除源码、Docker 本身或其他主机上的服务。
+服务、操作、端口、密码连续回车即可安装面板，默认端口 8090，密码随机生成，仅在终端显示一次，请保存。操作菜单输入 0 返回。重置密码时也可回车生成。缺少 Docker 时脚本尝试通过 apt 安装 docker.io。其他 Linux 需预装 Docker 和 Bash。默认本地构建，首次需要访问 Docker Hub、GHCR、Alpine 与 PyPI。再次执行 `bash /opt/sg-src/install.sh` 选择 2 拉取源码并更新、3 删除该服务容器与全部数据、4 重设面板密码并使旧登录失效。卸载不删除源码、Docker 本身或其他主机上的服务。
 
 ### 使用 GitHub 构建的镜像
 
@@ -27,12 +27,15 @@ curl -fsSL https://raw.githubusercontent.com/ElanVoxx/SingboxGather/main/install
 
 ```caddyfile
 sync.example.com {
-    reverse_proxy /sync 127.0.0.1:8090
+    @agent path /sync /install
+    reverse_proxy @agent 127.0.0.1:8090
     respond 404
 }
 ```
 
-1. 在面板创建服务器，复制仅展示一次的令牌。每台 Agent 使用不同令牌。安装 Agent 时填 `https://sync.example.com`（不带 /sync）和令牌。刷新面板查看同步情况。每 10 秒轮询，超过 45 秒无心跳显示离线。同步成功不代表线路对外可达。
+**从旧版升级**：先更新面板，并把 `/install` 加入 HTTPS 反代，两个路径都须允许 POST。已有 Agent 无需重装。不要开启请求正文日志。
+
+1. 在「服务器 → 添加服务器」填写名称和远端可达的 HTTPS 地址（如 `https://sync.example.com`），后续自动预填。复制命令在装有 curl 的新 VPS 上以 root 执行，无需再选菜单。需要能拉取 GHCR 镜像。安装码 10 分钟内有效，下载一次或面板重启即失效。可从服务器列表重新生成；新命令被兑换时旧令牌失效，勿在运行中的服务器上重复安装。安装失败时检查 `docker logs sg-agent`，如已有旧安装请先备份并卸载。刷新面板查看同步情况。每 10 秒轮询，超过 45 秒无心跳显示离线。同步成功不代表线路对外可达。
 2. 先建落地：选择 Agent、落地、协议和实际绑定在本机网卡上的地址；也可直接导入单条 `ss://BASE64URL(method:password)@host:port#name`、`socks5://user:password@host:port` 或 `socks5://BASE64(user:password)@host:port`。IPv6 链接地址加方括号。不是订阅、插件或 YAML 导入。SS2022 仅单密钥。
 3. 再建入口：IPv4 仅 VLESS-REALITY，IPv6 可用两种协议。落地不限制地址族。选择本机直出或其他落地。REALITY 填可达、支持 TLS 1.3 的握手域名，握手端口 443。展开线路复制 sing-box 客户端出站 JSON。当前按公网 IP 直接绑定设计，未支持 NAT 地址转换。修改线路需删除重建，会生成新密钥。
 4. Agent 用 host 网络，按需在宿主机放行实际业务端口（VLESS TCP，SS2022 TCP/UDP）。建议落地只允许中转服务器来源。排错用 `docker logs --tail 50 sg-agent` 或 `docker logs --tail 50 sg-panel`。日志可能含敏感信息，分享前脱敏。
