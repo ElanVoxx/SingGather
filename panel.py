@@ -18,7 +18,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import agent
 import hardware
-from contract import revision
+from contract import DEFAULT_STRATEGY, STRATEGIES, revision
 from core import (
     build,
     config,
@@ -31,7 +31,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="0.1.0-beta.2",
+    APP_VERSION="0.1.0-beta.3",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -172,14 +172,18 @@ def snapshot():
     return _snapshot(store, stamp)
 
 
-def desired_config(nodes, id):
+def desired_config(nodes, id, legacy=False):
     cache = getattr(nodes, "compiled", None)
-    if cache is not None and id in cache:
-        return cache[id]
+    cache_key = (id, legacy)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
     cfg = config(nodes, id)
+    if legacy:
+        # The older Agent contract rejects unknown direct outbound fields.
+        cfg["outbounds"][0].pop("domain_resolver", None)
     result = (cfg, revision(cfg))
     if cache is not None:
-        cache[id] = result
+        cache[cache_key] = result
     return result
 
 
@@ -223,7 +227,10 @@ def heartbeat(nodes, id, rev, error, report=None):
         cores[id] = dict(state=state, version=report.get("version", "")[:48])
     else:
         cores.pop(id, None)
-    cfg, desired = desired_config(nodes, id)
+    legacy = id != "local" and report.get("direct_resolver") != "1"
+    if id in cores:
+        cores[id]["legacy_resolver"] = legacy
+    cfg, desired = desired_config(nodes, id, legacy)
     applied = report.get("applied_generation")
     generation = nodes[id].get("generation", 0)
     paused = nodes[id].get("paused", False)
@@ -274,6 +281,8 @@ def heartbeat(nodes, id, rev, error, report=None):
     elif matches and not stale_error:
         state = "已同步"
         reason = "配置已保存，核心保持暂停。" if paused else "Agent 已确认配置。"
+        if legacy:
+            reason += " 当前为兼容配置，更新远程 Agent 后才能应用出口解析策略。"
         retries.pop(id, None)
     else:
         state = "等待应用"
@@ -353,6 +362,12 @@ def supervise_local():
 def change(nodes, f):
     op = f["op"]
     id = secrets.token_hex(8)
+    if op == "strategy":
+        n = nodes[f["id"]]
+        if n["role"] != "agent" or f["strategy"] not in STRATEGIES:
+            raise ValueError("请选择有效的服务器和解析策略")
+        n["strategy"] = f["strategy"]
+        return
     if op == "control":
         id = f["id"]
         n = nodes[id]
@@ -511,7 +526,14 @@ def server_states(nodes):
             states[id] = (
                 "离线"
                 if time.time() - t > 45
-                else (s if desired_config(nodes, id)[1] == r else "待下发")
+                else (
+                    s
+                    if desired_config(
+                        nodes, id, cores.get(id, {}).get("legacy_resolver", False)
+                    )[1]
+                    == r
+                    else "待下发"
+                )
             )
     seen = {id: int(time.time() - status[id][0]) for id in states if id in status}
     return states, seen
@@ -625,6 +647,7 @@ def view_config(id):
             state=states[id],
             seen=seen.get(id),
             core=cores.get(id, {}).get("state"),
+            legacy=cores.get(id, {}).get("legacy_resolver", False),
             reason=report.get("reason"),
             reported=report.get("rev"),
             current=(
@@ -730,6 +753,13 @@ def index():
         nodes={i: nodes[i] for i in order},
         states={i: states[i] for i in order if i in states},
         counts=Counter(n["agent"] for n in nodes.values() if n.get("agent")),
+        strategy_labels={
+            "ipv4_only": "仅 IPv4",
+            "prefer_ipv4": "优先 IPv4",
+            "prefer_ipv6": "优先 IPv6",
+            "ipv6_only": "仅 IPv6",
+        },
+        default_strategy=DEFAULT_STRATEGY,
         share_url=share_url,
         metrics=hardware.snapshot() if page == "overview" else None,
         bound={n["target"] for n in nodes.values() if n.get("target")},

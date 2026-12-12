@@ -9,6 +9,8 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
+from contract import DEFAULT_STRATEGY, STRATEGIES
+
 AES = "2022-blake3-aes-256-gcm"
 METHODS = {AES: 32, "2022-blake3-aes-128-gcm": 16, "2022-blake3-chacha20-poly1305": 32}
 
@@ -233,7 +235,15 @@ def source_for(entry, dest):
 
 
 def config(nodes, agent):
-    ins, outs, rules = [], [dict(type="direct", tag="direct")], []
+    strategy = nodes.get(agent, {}).get("strategy", DEFAULT_STRATEGY)
+    if strategy not in STRATEGIES:
+        raise ValueError("不支持的域名解析策略")
+    direct = dict(
+        type="direct",
+        tag="direct",
+        domain_resolver=dict(server="system", strategy=strategy),
+    )
+    ins, outs, rules = [], [direct], []
     used = set()
     bindings = {}
     for entry in nodes.values():

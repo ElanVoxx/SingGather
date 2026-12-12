@@ -8,6 +8,14 @@
 </dialog>
 {% endif %}
 {% if page=='servers' %}
+<dialog id=strategyBox>{{close()}}
+<h2 id=strategyTitle>出口解析</h2>
+<form method=post id=strategyForm>{{action('strategy')}}
+<input type=hidden name=id>
+<label>本机直出 · 域名解析策略
+<select name=strategy>{% for key,label in strategy_labels.items() %}<option value="{{key}}">{{label}} · {{key}}</option>{% endfor %}</select></label>
+<small>适用于这台服务器 direct 出口收到的域名。不会改变监听 IP、已指定的目标 IP 或第三方 URL 落地的解析。保存变更后会重新加载核心。</small>
+<button>保存并下发</button></form></dialog>
 <dialog id=versionBox>{{close()}}
 <h2>sing-box · 手动检测</h2><p id=versionResult class=notice></p><p id=versionGuide></p><small>检测不会安装或重启服务。请使用最新版安装脚本，更新时该机服务会短暂中断。</small>
 </dialog>

@@ -74,6 +74,7 @@ function editNode(btn) {
   for (const o of f.role.options) o.disabled = (o.value === 'relay') !== (d.role === 'relay');
   updateLine(false);
   f.ip.value = d.ip;
+  f.ip.dataset.manual = '1';
   validateIP();
   byId('ipHint').textContent = '当前监听地址，可手动修改。';
   byId('legacyExit').hidden = !(d.role === 'exit' && d.type === 'vless');
@@ -107,6 +108,14 @@ async function checkCore(btn) {
   }
 }
 
+function editStrategy(btn) {
+  const f=byId('strategyForm').elements;
+  f.id.value=btn.dataset.id;
+  f.strategy.value=btn.dataset.strategy;
+  byId('strategyTitle').textContent=btn.dataset.name+' · 出口解析';
+  showBox('strategyBox');
+}
+
 function renameServer(id, name) {
   const f = byId('renameForm').elements;
   f.id.value = id;
@@ -130,6 +139,8 @@ function paintCores(states, cores) {
     const id = el.dataset.core,
       info = cores[id],
       offline = states[id] === '离线' || !states[id];
+    const legacy = el.querySelector('[data-legacy]');
+    if (legacy) legacy.hidden = !info?.legacy_resolver;
     const badge = el.querySelector('span'),
       state = info?.state;
     badge.textContent = offline ? '未知' : ({
@@ -182,18 +193,15 @@ function server(id = '', url = '') {
 }
 
 function fillIP() {
-  const {
-    agent,
-    role,
-    kind,
-    ip
-  } = lineFields(), land = role.value !== 'relay', ss = kind.value === 'shadowsocks';
-  const addr = ips[agent.value] || {},
-    family = land ? 'IPv4 或 IPv6' : ss ? 'IPv6' : 'IPv4';
-  ip.value = land ? (addr.ipv4 || addr.ipv6 || '') : ss ? (addr.ipv6 || '') : (addr.ipv4 || '');
-  ip.placeholder = '手动填写 ' + family;
-  byId('ipHint').textContent = (ip.value ? '已填入 Agent 上报的地址，可手动修改。' : '未获取到 ' + family + '，请检查 Agent 版本或手动填写。') + (
-    ss && !land ? ' 直连 SS2022 仅支持 IPv6。' : '');
+  const {agent,role,kind,ip}=lineFields();
+  const addr = ips[agent.value] || {};
+  const prefer6 = role.value === 'dual' || (role.value === 'relay' && kind.value === 'shadowsocks');
+  const family = prefer6 ? 'IPv6' : role.value === 'exit' ? 'IPv4 或 IPv6' : 'IPv4';
+  ip.value = prefer6 ? (addr.ipv6 || '') : (addr.ipv4 || (role.value === 'exit' && addr.ipv6) || '');
+  ip.dataset.manual = '';
+  ip.placeholder = '手动填写 ' + (role.value === 'dual' ? 'IPv6 或 IPv4' : family);
+  byId('ipHint').textContent = (ip.value ? '已填入 Agent 上报的地址，可手动修改。' : '未获取到 ' + family + '，请检查 Agent 版本或手动填写。') +
+    (role.value === 'relay' && prefer6 ? ' 直连 SS2022 仅支持 IPv6。' : '');
   validateIP();
 }
 
@@ -244,14 +252,14 @@ document.addEventListener('change', e => {
     // Switching between exit roles must not discard an edited address or cipher.
     const sameFamily = (f.role.value === 'relay') === (f.kind.dataset.direct === 'true');
     if (!sameFamily) setProtocols('vless');
-    updateLine(!sameFamily);
+    updateLine(!sameFamily || !f.ip.dataset.manual);
   } else if (field === f.agent || field === f.kind) {
     field.form.action = '/?page=nodes#' + f.agent.value;
     updateLine();
   }
 });
 document.addEventListener('input', e => {
-  if (e.target.name === 'ip') validateIP()
+  if (e.target.name === 'ip') {e.target.dataset.manual = e.target.value ? '1' : ''; validateIP()}
 });
 
 function filterRows(el) {
@@ -647,7 +655,7 @@ function renderConfig(which) {
     d.state==='离线'?'离线，仅展示最后确认的历史配置。':d.core==='paused'?'核心已暂停，此配置已保存但未运行。':
     d.core!=='running'?'进程状态未确认，此处为上次确认记录。':d.current.rev===d.target.rev?'上报版本与目标一致。':'当前上报的配置与目标不一致。'):
     '面板生成的目标配置，不代表已成功应用。';
-  byId('configSummary').textContent=[d.state,entry?.rev.slice(0,10),note].filter(Boolean).join(' · ');
+  byId('configSummary').textContent=[d.state,entry?.rev.slice(0,10),note,d.legacy?'旧版 Agent 尚未应用出口解析策略。':''].filter(Boolean).join(' · ');
   const pre=byId('configJSON');
   pre.textContent=entry?JSON.stringify(entry.config,null,2):'';
   pre.scrollTop=0;

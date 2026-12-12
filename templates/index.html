@@ -71,7 +71,10 @@
 <input type=hidden name=id value="{{id}}">
 <button class=link disabled name=cmd value=pause>暂停</button>
 <button class=link disabled name=cmd value=restart>重启</button>
-</form></div></div>
+</form></div>
+{% set strategy=nodes[id].get('strategy', default_strategy) %}
+<button type=button class="link strategyBtn" data-id="{{id}}" data-name="{{nodes[id].name}}" data-strategy="{{strategy}}" onclick="editStrategy(this)">出口解析 · {{strategy_labels[strategy]}} ▾</button>
+<small data-legacy hidden>需更新远程 Agent 才能应用</small></div>
 {% endmacro %}
 {% include 'monitor.html' %}
 {% if page=='logs' %}

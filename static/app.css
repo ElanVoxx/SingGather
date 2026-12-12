@@ -159,3 +159,6 @@ section { overflow: hidden; margin: 16px 0; }
 #configBox { width:min(820px,95vw);max-height:92dvh;overflow:auto }
 #configJSON { font:13px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:52dvh;overflow:auto;background:#f5f7fa;padding:15px;border:1px solid var(--line);border-radius:5px }
 #configJSON:empty { display:none }
+
+.coreOps .strategyBtn { color:#265bc3; border:0; padding:4px 0 0; background:transparent; }
+.coreOps [data-legacy] { color:#a3650b; font:12px system-ui; }

@@ -3,6 +3,9 @@
 import hashlib
 import json
 
+STRATEGIES = ("ipv4_only", "prefer_ipv4", "prefer_ipv6", "ipv6_only")
+DEFAULT_STRATEGY = "ipv4_only"
+
 
 def check(value, schema):
     if isinstance(schema, dict):
@@ -32,7 +35,15 @@ def validate_config(c):
             kind = item.get("type")
             shape = dict(tag=str, type=kind)
             if kind == "direct" and not inbound:
-                check(item, dict(tag="direct", type="direct"))
+                direct = dict(tag="direct", type="direct")
+                if "domain_resolver" in item:
+                    direct["domain_resolver"] = dict(server="system", strategy=str)
+                check(item, direct)
+                if (
+                    item.get("domain_resolver", {}).get("strategy", DEFAULT_STRATEGY)
+                    not in STRATEGIES
+                ):
+                    raise ValueError("不支持的域名解析策略")
                 continue
             shape.update(
                 dict(listen=str, listen_port=int)

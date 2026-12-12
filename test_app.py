@@ -287,6 +287,59 @@ class Cases(unittest.TestCase):
         self.assertNotIn("<table>", html)
         self.assertIn("本机资源", html)
 
+    def test_resolver_strategies(self):
+        from contract import STRATEGIES, validate_config
+
+        nodes = {"a": dict(name="A", role="agent"), "b": dict(name="B", role="agent")}
+        panel.change(nodes, line(role="exit", kind="shadowsocks"))
+        entry = list(nodes)[-1]
+        original = config(nodes, "a")
+        self.assertEqual(
+            original["outbounds"][0]["domain_resolver"],
+            dict(server="system", strategy="ipv4_only"),
+        )
+        self.assertEqual(
+            original["route"]["rules"], [dict(inbound=[entry], action="reject")]
+        )
+        with tempfile.TemporaryDirectory() as d:
+            for strategy in STRATEGIES:
+                panel.change(nodes, dict(op="strategy", id="a", strategy=strategy))
+                cfg = config(nodes, "a")
+                validate_config(cfg)
+                self.assertEqual(
+                    cfg["outbounds"][0]["domain_resolver"]["strategy"], strategy
+                )
+                self.assertEqual(
+                    config(nodes, "b")["outbounds"][0]["domain_resolver"]["strategy"],
+                    "ipv4_only",
+                )
+                self.assertEqual(cfg["route"], original["route"])
+                if shutil.which("sing-box"):
+                    path = Path(d) / "config.json"
+                    path.write_text(json.dumps(cfg))
+                    subprocess.run(["sing-box", "check", "-c", str(path)], check=True)
+        with self.assertRaises(ValueError):
+            panel.change(nodes, dict(op="strategy", id="a", strategy="bogus"))
+        cfg["outbounds"][0]["domain_resolver"]["strategy"] = "bogus"
+        with self.assertRaises(ValueError):
+            validate_config(cfg)
+        with patch.object(panel, "cores", {}), patch.object(panel, "status", {}):
+            old = panel.heartbeat(nodes, "a", "", "", dict(core_state="running"))
+            self.assertNotIn("domain_resolver", old["config"]["outbounds"][0])
+            validate_config(old["config"])
+            updated = panel.heartbeat(
+                nodes,
+                "a",
+                old["rev"],
+                "",
+                dict(core_state="running", direct_resolver="1"),
+            )
+            self.assertNotEqual(updated["rev"], old["rev"])
+            self.assertEqual(
+                updated["config"]["outbounds"][0]["domain_resolver"]["strategy"],
+                "ipv6_only",
+            )
+
     def test_routes(self):
         nodes = {"a": dict(role="agent", name="a"), "b": dict(role="agent", name="b")}
         for idx, kind in enumerate(("vless", "shadowsocks")):
