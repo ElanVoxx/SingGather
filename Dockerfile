@@ -4,7 +4,7 @@ COPY --from=sb /usr/local/bin/sing-box /usr/local/bin/sing-box
 WORKDIR /app
 COPY requirements.txt .
 RUN apk add --no-cache libstdc++ ca-certificates && pip install --no-cache-dir -r requirements.txt && sing-box version
-COPY install.sh core.py panel.py agent.py test_app.py ./
+COPY contract.py hardware.py core.py panel.py agent.py test_app.py ./
 COPY templates templates
 RUN python -m unittest
 CMD ["python","panel.py"]

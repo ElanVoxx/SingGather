@@ -1,9 +1,13 @@
 *
 !requirements.txt
-!install.sh
+!contract.py
+!hardware.py
 !core.py
 !agent.py
 !panel.py
 !test_app.py
 !templates/
 !templates/index.html
+!templates/monitor.html
+!templates/monitor.js
+!templates/theme.css

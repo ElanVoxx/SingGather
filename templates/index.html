@@ -10,6 +10,7 @@
 .grip{display:inline-block;cursor:grab;touch-action:none;user-select:none;color:#8392ac;padding:4px 8px;margin-left:-6px;font:bold 18px monospace;vertical-align:middle}.grip:hover{color:#285bdf}.moving{opacity:.5}.dropBefore{box-shadow:inset 0 3px #376aec}.dropAfter{box-shadow:inset 0 -3px #376aec}.tabs .dropBefore{box-shadow:inset 3px 0 #376aec}.tabs .dropAfter{box-shadow:inset -3px 0 #376aec}#sortNotice{position:fixed;bottom:24px;left:50%;background:#172944;color:white;padding:10px 18px;border-radius:10px;z-index:10;pointer-events:none}
 
 .identity,.tabs button,.identity strong{display:flex;align-items:center}.identity{gap:6px;text-align:left}.identity small{display:block}.tabs button{height:40px;gap:4px}.tabs em{margin:0 0 0 3px}.grip{display:inline-flex;align-items:center;justify-content:center;width:24px;height:30px;padding:0;flex:none}.grip:before{content:'';width:12px;height:18px;background:radial-gradient(circle,currentColor 1.45px,transparent 1.65px) center/6px 6px}.grip:active{cursor:grabbing}td{vertical-align:middle;padding:13px 15px}th{padding:13px 15px}.dual{background:#e8efff;color:#254db8}.check input{width:auto;vertical-align:middle;margin:0 6px 0 0}.check{margin-bottom:10px}.check:not([hidden]){display:block}#shareBox{width:min(590px,calc(100vw - 26px));max-height:90dvh;overflow:auto;white-space:normal;text-align:left;padding:clamp(15px,4vw,26px)}#shareBox h2{overflow-wrap:anywhere;margin-right:28px}#shareText{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all;display:block;min-height:112px;max-height:46dvh;margin:14px 0;resize:vertical}#shareBox button:not(.close){width:100%}button:disabled{opacity:.52;cursor:not-allowed}.coreOps button{font-size:12px;padding:3px 6px 0 0}.coreOps small{display:block}
+{% include 'theme.css' %}
 </style></head><body>
 {% macro icon(i) %}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"><path d="{{ {'overview':'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','servers':'M3 3h18v7H3z M3 14h18v7H3z M6 6.5h3 M6 17.5h3','nodes':'M9 3h6v6H9z M3 16h6v5H3z M15 16h6v5h-6z M12 9v4 M6 16v-3h12v3','pulse':'M2 12h5l3-8 4 16 3-8h5','exit':'M14 4h6v6 M20 4L10 14 M10 5H4v15h15v-6'}[i] }}"/></svg>{% endmacro %}
 {% macro action(op) %}<input type=hidden name=csrf value="{{session.csrf}}"><input type=hidden name=op value="{{op}}">{% endmacro %}
@@ -28,7 +29,7 @@
 {% if page=='nodes' %}<button id=addUrl onclick="showBox('urlBox')">＋ 导入 URL</button> <button hidden id=addNode onclick="showBox('lineBox')">＋ 新建节点</button>
 {% else %}<button class=soft onclick="navigateTo('/?page={{page}}',false)">↻ 刷新</button> {% if 'local' not in nodes %}<form style="display:inline" method=post onsubmit="return confirm('在面板容器内启用本机节点。若本机已有独立 Agent，请勿重复绑定相同端口。')">{{action('local')}}<button class=soft>启用本机</button></form> {% endif %}<button onclick="server()">＋ 添加服务器</button>{% endif %}</div></header>
 {% if error %}<p class=error>{{error}}</p>{% endif %}
-{% if page!='nodes' %}<small id=refreshState>每 5 秒自动刷新心跳</small> <small title="待下发：等待 Agent 拉取最新配置。等待应用：已收到拉取请求，尚未收到新版本的应用确认。已同步：运行版本与面板一致。">ⓘ 同步状态说明</small>{% endif %}
+{% if page!='nodes' %}<small id=refreshState>每 5 秒刷新</small>{% endif %}{% if page=='servers' %} <small title="待下发：等待 Agent 拉取最新配置。等待应用：已收到拉取请求，尚未收到新版本的应用确认。已同步：运行版本与面板一致。">ⓘ 同步状态说明</small>{% endif %}
 {% if command %}<section class=pad><h2>在目标 VPS 执行一次</h2><p class=notice>root 直接执行，普通用户自动使用 sudo。命令 10 分钟内有效，下载一次即失效，请勿分享。安装后约 10 秒可看到心跳。</p><textarea readonly id=cmd>{{command}}</textarea><button onclick="copyText(this,'cmd')">复制安装命令</button> <a class=link href="/?page=servers">查看服务器 →</a></section>{% endif %}
 {% if page=='overview' %}<div class=stats>{% for i,title,count,hint,dst in [('servers','服务器',states|length,'已登记的 VPS','servers'),('pulse','在线服务器',online,(states|length-online)~' 台离线','servers'),('nodes','直连 / 中转',relays|length,'含已绑定落地的节点','nodes'),('exit','落地节点',exits|length,'含 URL 节点','nodes')] %}<a class=card id="card-{{i}}" href="/?page={{dst}}">{{icon(i)}}{{title}}<b>{{count}}</b><small>{{hint}}</small></a>{% endfor %}</div>{% endif %}
 {% if page=='nodes' %}
@@ -43,36 +44,50 @@
 <form method=post onsubmit="return confirm(this.dataset.msg)" data-msg="{% if id=='local' %}确认停用本机 Agent？不会卸载管理面板。{% elif item.role=='agent' %}确认移除服务器「{{item.name}}」？请先卸载远端 Agent。{% elif not item.agent %}确认移除导入的落地「{{item.name}}」？{% else %}确认删除节点「{{item.name}}」？此操作会更新该服务器的配置。{% endif %}">{{action('delete')}}<input type=hidden name=id value="{{id}}"><button class=danger>{{'停用' if id=='local' else '删除'}}</button></form>{% endmacro %}
 {% macro core_control(id) %}
 {% set info=cores.get(id,{}) %}
-<div class=coreOps data-core="{{id}}"><span class=badge>正在获取</span><div><small style="display:inline"></small> <button class=link type=button data-check onclick="checkCore(this)">检测更新</button></div>
-{% if page=='servers' %}<form method=post onsubmit="return confirm('确认对这台服务器的 sing-box 执行操作？暂停或重启会中断该机连接。')">{{action('control')}}<input type=hidden name=id value="{{id}}"><button class=link disabled name=cmd value=pause>暂停</button><button class=link disabled name=cmd value=restart>重启</button></form>{% endif %}</div>
+<div class=coreOps data-core="{{id}}"><span class=badge>正在获取</span><small style="display:inline"></small><div><button class=link type=button data-check onclick="checkCore(this)">检测更新</button>
+{% if page=='servers' %}<form method=post onsubmit="return confirm('确认对这台服务器的 sing-box 执行操作？暂停或重启会中断该机连接。')">{{action('control')}}<input type=hidden name=id value="{{id}}"><button class=link disabled name=cmd value=pause>暂停</button><button class=link disabled name=cmd value=restart>重启</button></form>{% endif %}</div></div>
 {% endmacro %}
-{% for group in ['servers','nodes'] if page in ['overview',group] %}
+{% include 'monitor.html' %}
+{% for group in ['servers','nodes'] if page==group %}
 {% set machines=group=='servers' %}{% set total=states|length if machines else relays|length+exits|length %}
 <section><div class="pad row"><h2>{{'服务器状态' if machines else '节点列表'}}　<small id="count-{{group}}">{{total}} 条</small></h2>{% if page=='overview' %}<a class=link href="/?page={{group}}">管理{{pages[group]}} →</a>{% else %}<input class=search type=search placeholder="搜索{{pages[group]}}…" oninput="filterRows(this)">{% endif %}</div>
 {% if not total %}<div class=empty data-empty="{{group}}">{{icon(group)}}<h2>暂无{{pages[group]}}</h2>{{'添加 VPS，复制命令即可接入 Agent。' if machines else '在服务器上创建入口，或导入已有的落地链接。'}}<br><button class=soft onclick="{{'server()' if machines else "showBox('lineBox')"}}">{{'接入第一台服务器' if machines else '新建节点'}}</button></div>
 {% else %}<div class=scroll><table><thead><tr>{% for col in (['服务器','同步状态','sing-box','最近心跳','节点数',''] if machines else ['节点 / 服务器','角色','协议','监听 / 目标地址','出口','']) %}<th>{{col}}</th>{% endfor %}</tr></thead><tbody>
-{% for id,n in nodes.items() if (n.role=='agent')==machines %}{% if page!='overview' or loop.index<=5 %}<tr {% if page=='nodes' and n.agent %}hidden{% endif %} data-sort="{{id}}" data-group="{{group}}" data-host="{{n.agent|default('url')}}"><td><div class=identity>{% if page!='overview' %}{{grip()}}{% endif %}<div><b>{{n.name}}</b>{% if id=='local' %}<small>内置 Agent</small>{% endif %}{% if not machines %}<small>{{nodes[n.agent].name if n.agent else 'URL 导入'}}</small>{% endif %}</div></div></td>
+{% for id,n in nodes.items() if (n.role=='agent')==machines %}{% if page!='overview' or loop.index<=5 %}<tr {% if page=='nodes' and n.agent %}hidden{% endif %} data-sort="{{id}}" data-group="{{group}}" data-host="{{n.agent|default('url')}}"><td><div class=identity>{% if page!='overview' %}{{grip()}}{% endif %}<div><b>{{n.name}}</b>{% if id=='local' %}<small>内置 Agent</small>{% endif %}{% if not machines %}<small>{{nodes[n.agent].name if n.agent else 'URL 导入'}}</small>{% if n.note %}<small class=note>{{n.note}}</small>{% endif %}{% endif %}</div></div></td>
 {% if machines %}<td><span data-state="{{id}}" class="badge {{'gray' if states[id]=='离线' else 'warn' if states[id]!='已同步'}}">● {{states[id]}}</span></td><td>{{core_control(id)}}</td><td data-seen="{{id}}">{{(seen[id]~' 秒前') if id in seen else '暂无心跳'}}</td><td>{{nodes.values()|selectattr('agent','defined')|selectattr('agent','eq',id)|list|length}}</td><td><button class=link onclick="showBox('lineBox','{{id}}')">新建节点</button>{% if page!='overview' %}<button class=link data-name="{{n.name}}" onclick="renameServer('{{id}}',this.dataset.name)">改名</button>{% if id!='local' %}<button class=link onclick="server('{{id}}','{{n.panel|default('')}}')">安装命令</button>{% endif %}{{remove(id)}}{% endif %}</td>
-{% else %}<td><span class="badge {{'gray' if n.role=='exit'}}">{{'落地' if n.role=='exit' else '中转' if n.target else '直连'}}</span>{% if n.dual %} <span class="badge dual" title="手动标记，不代表已测试连通性">可直连</span>{% endif %}</td><td>{{{'vless':'VLESS · REALITY','shadowsocks':'SS2022','socks':'SOCKS5'}[n.outbound.type]}}</td><td>{{'['~n.outbound.server~']' if ':' in n.outbound.server else n.outbound.server}}:{{n.outbound.server_port}}</td><td>{{nodes[n.target].name if n.target else '本机直出' if n.role=='relay' else '—'}}</td><td>{% if n.role=='relay' %}<button class=link onclick="routeNode('{{id}}','{{n.agent}}','{{n.target}}')">{{'调整出口' if n.target else '设置出口'}}</button>{% endif %}{% if n.agent and n.role=='exit' and page=='nodes' %}<form method=post>{{action('dual')}}<input type=hidden name=id value="{{id}}"><button class=link title="仅修改用途标记，不改变防火墙或路由">{{'取消可直连' if n.dual else '标记可直连'}}</button></form>{% endif %}{% if page=='nodes' %}<button class=link onclick="editNode(this)" data-role="{{n.role}}" data-type="{{n.outbound.type}}" data-ip="{{n.outbound.server}}" data-port="{{n.outbound.server_port}}" data-method="{{n.outbound.method|default('')}}" data-sni="{{n.outbound.tls.server_name if n.outbound.type=='vless' else ''}}" data-dual="{{1 if n.dual else 0}}">编辑</button>{% endif %}<button class=link data-name="{{n.name}}" data-url="{{share_url(n)}}" onclick="shareNode(this)">配置</button>{% if page!='overview' %}{{remove(id)}}{% endif %}</td>{% endif %}</tr>{% endif %}{% endfor %}
+{% else %}
+{% set can_share = n.role=='relay' or (n.agent and n.dual and id not in bound) %}
+<td><span class="badge {{'gray' if n.role=='exit'}}">{{('落地（可直连）' if n.dual else '落地') if n.role=='exit' else '中转' if n.target else '直连'}}</span>{% if id in bound %}<small style="display:block">已绑定 · 仅出口</small>{% endif %}</td>
+<td>{{{'vless':'VLESS · REALITY','shadowsocks':'SS2022','socks':'SOCKS5'}[n.outbound.type]}}</td>
+<td>{{'['~n.outbound.server~']' if ':' in n.outbound.server else n.outbound.server}}:{{n.outbound.server_port}}</td>
+<td>{{nodes[n.target].name if n.target else '本机直出' if n.role=='relay' else '—'}}</td>
+<td>{% if n.role=='relay' %}<button class=link data-source="{{n.source|default('')}}" onclick="routeNode('{{id}}','{{n.agent}}','{{n.target}}',this.dataset.source)">{{'调整出口' if n.target else '设置出口'}}</button>{% endif %}
+<button class=link onclick="editNode(this)" data-name="{{n.name}}" data-note="{{n.note|default('')}}" data-role="{{n.role}}" data-type="{{n.outbound.type}}" data-ip="{{n.outbound.server}}" data-port="{{n.outbound.server_port}}" data-method="{{n.outbound.method|default('')}}" data-sni="{{n.outbound.tls.server_name if n.outbound.type=='vless' else ''}}" data-dual="{{1 if n.dual else 0}}">编辑</button>
+{% if can_share %}<button class=link data-name="{{n.name}}" data-url="{{share_url(n)}}" onclick="shareNode(this)">配置</button>{% endif %}{{remove(id)}}</td>{% endif %}</tr>{% endif %}{% endfor %}
 </tbody></table></div><p class=empty hidden>没有符合条件的记录</p>{% endif %}</section>{% endfor %}
 <dialog id=versionBox>{{close()}}<h2>sing-box · 手动检测</h2><p id=versionResult class=notice></p><p id=versionGuide></p><small>检测不会安装或重启服务。请使用最新版安装脚本，更新时该机服务会短暂中断。</small></dialog>
 <dialog id=shareBox>{{close()}}<h2 id=shareTitle></h2><p class=muted>Sub-Store 单节点 URL · 含连接凭证，请勿公开</p><textarea readonly wrap=soft spellcheck=false id=shareText></textarea><button onclick="copyText(this,'shareText')">复制链接</button></dialog>
 <dialog id=renameBox>{{close()}}<h2>修改服务器名称</h2><form method=post id=renameForm>{{action('rename')}}<input type=hidden name=id>{{name()}}<button>保存名称</button></form></dialog>
 <dialog id=routeBox>{{close()}}<h2>设置出口</h2><p class=muted>由 sing-box 将此入站路由到所选出口，不做端口转发。选择本机直出可解除中转。</p>
-<form method=post id=routeForm>{{action('route')}}<input type=hidden name=id><select name=target><option value="">本机直出（不经其他出口）</option>{% for id,n in nodes.items() if n.role=='exit' %}<option value="{{id}}" data-host="{{n.agent|default('')}}">{{n.name}} · {{nodes[n.agent].name if n.agent else 'URL'}}</option>{% endfor %}</select><small id=routeHint></small><button>保存路由</button></form></dialog>
+<form method=post id=routeForm>{{action('route')}}<input type=hidden name=id><select name=target><option value="">本机直出（不经其他出口）</option>{% for id,n in nodes.items() if n.role=='exit' %}<option value="{{id}}" data-host="{{n.agent|default('')}}" data-family="{{'ipv6' if ':' in n.outbound.server else 'ipv4'}}">{{n.name}} · {{nodes[n.agent].name if n.agent else 'URL'}} · {{'落地（可直连）' if n.dual else '落地'}}</option>{% endfor %}</select><label hidden id=sourceField>入口 VPS 实际出口 IP<input name=source placeholder="默认使用 Agent 上报地址，可手填"><small>自建落地仅允许来自绑定入口 IP 的连接。多 IP 或 NAT 主机请填写落地看到的源 IP。绑定期间不允许直连。</small></label><small id=routeHint></small><button>保存路由</button></form></dialog>
 <dialog id=serverBox>{{close()}}<h2 id=serverTitle></h2><form method=post action="/?page=servers" id=serverForm>{{action('agent')}}<input type=hidden name=id><div id=serverName>{{name()}}</div>面板地址（自动识别，可修改）<input name=panel type=url required placeholder="https://sync.example.com" value="{{default_url}}"><small>需要 HTTPS 反代 /install 和 /sync，地址不含路径。重新生成后，旧安装命令失效；新命令被下载时旧 Agent 将断开。</small><button>生成一次性安装命令</button></form></dialog>
-<dialog id=urlBox>{{close()}}<h2 id=urlTitle>导入 URL 节点</h2><form id=urlForm method=post action="/?page=nodes#url">{{action('url')}}<input type=hidden name=id>单节点链接<textarea name=url required placeholder="ss://、socks:// 或 socks5://"></textarea>名称<input name=name maxlength=60 placeholder="留空自动使用链接备注或地址"><small>自动解析 SS2022 或 SOCKS5，仅用作出口，不在服务器创建监听端口。编辑后会更新引用此出口的入口。</small><button>保存</button></form></dialog>
+<dialog id=urlBox>{{close()}}<h2 id=urlTitle>导入 URL 节点</h2><form id=urlForm method=post action="/?page=nodes#url">{{action('url')}}<input type=hidden name=id>单节点链接<textarea name=url required placeholder="ss://、socks:// 或 socks5://"></textarea>名称<input name=name maxlength=60 placeholder="留空自动使用链接备注或地址">备注<input name=note maxlength=200 placeholder="选填，仅在面板显示"><small>自动解析 SS2022 或 SOCKS5，仅用作出口，不在服务器创建监听端口。编辑后会更新引用此出口的入口。</small><button>保存</button></form></dialog>
 <dialog id=lineBox>{{close()}}<h2 id=lineTitle>新建节点</h2>{% if not states %}<p class=notice>请先接入一台服务器，或在节点页导入 URL 落地。</p><a class=link href="/?page=servers">前往服务器 →</a>{% else %}
 <form method=post action="/?page=nodes" id=lineForm>{{action('line')}}<input type=hidden name=id>{{name()}}服务器<select name=agent required>{% for id in states %}<option value="{{id}}">{{nodes[id].name}}</option>{% endfor %}</select>
-<div class=fields><label>角色<select name=role><option value=relay>直连</option><option value=exit>落地</option></select></label>
+<div class=fields><label>角色<select name=role><option value=relay>直连</option><option value=exit>落地</option><option value=dual>落地（可直连）</option></select></label>
 <label>协议<select name=kind><option value=vless>VLESS · REALITY</option><option value=shadowsocks>SS2022</option></select></label></div>
-<label class=check id=dualField hidden><input type=checkbox name=dual>同时标记为可直连 <small>仅用于分类，不修改访问规则</small></label>
+<small id=dualHint hidden>普通落地仅供出口使用。「落地（可直连）」仅在未绑定时允许直连。</small>
 <label id=methodField>加密方法<select name=method>{% for m in ['aes-128-gcm','aes-256-gcm','chacha20-poly1305'] %}<option value="2022-blake3-{{m}}">{{m|upper}}</option>{% endfor %}</select></label>
 <div class=row><span>监听地址</span><button type=button class=link onclick="refreshStatus().then(fillIP)">重新获取</button></div>
 <input name=ip required><small id=ipHint></small>
 端口<input name=port type=number min=1 max=65535 value=443 required>
 <label id=sniField>REALITY 握手域名<input name=sni placeholder="example.com"></label>
-<p id=editHint class=notice hidden>保持原服务器、角色和出口关系。切换协议或加密方法会生成新凭证；修改地址、端口或握手域名后需更新客户端链接。</p><button>保存并下发</button></form>{% endif %}</dialog>
+备注<input name=note maxlength=200 placeholder="选填，仅在面板显示">
+<details class=keyEdit id=keyEdit hidden><summary>高级 · 修改密钥</summary><small>留空保留当前密钥。修改后需要重新分发链接。不会回显私钥。</small>
+<fieldset id=ssFields style="border:0;padding:0;margin:0"><input type=password autocomplete=new-password name=ss_key placeholder="SS2022 Base64 密钥"></fieldset>
+<fieldset id=realityFields style="border:0;padding:0;margin:0"><input name=user_uuid placeholder="UUID"><input name=short_id placeholder="Short ID（2–16 位偶数长度十六进制）"><input type=password autocomplete=new-password name=private_key placeholder="REALITY 私钥，自动计算公钥"></fieldset>
+<label class=check><input type=checkbox name=rotate>重新生成全部凭证（忽略上方输入）</label></details>
+<p id=editHint class=notice hidden>保持原服务器和出口关系。切换协议或加密方法会生成新凭证；修改地址、端口或握手域名后需更新客户端链接。</p><button>保存并下发</button></form>{% endif %}</dialog>
 <script type="application/json" id=coreData>{{[states,cores]|tojson}}</script>
 <script type="application/json" id=ipData>{{addresses|tojson}}</script></main>
 <script>
@@ -80,7 +95,7 @@ const byId=id=>document.getElementById(id);
 let selected='', ips=JSON.parse(byId('ipData').textContent), pending;
 const lineFields=()=>byId('lineForm')?.elements;
 function setupLine(host,editing){
- const form=byId('lineForm');form.reset();
+ const form=byId('lineForm');form.reset();byId('keyEdit').hidden=!editing;byId('keyEdit').open=false;
  const f=lineFields();f.op.value=editing?'edit':'line';f.id.value='';
  byId('lineTitle').textContent=editing?'编辑节点':'新建节点';byId('editHint').hidden=!editing;
  for(const select of [f.agent,f.role])for(const o of select.options)o.disabled=false;
@@ -92,20 +107,21 @@ function showBox(id,host){
  if(id==='lineBox'&&lineFields()){
   setupLine(host||selected,false);updateLine(true);
  }else if(id==='urlBox'){
-  const form=byId('urlForm');form.reset();form.elements.op.value='url';form.elements.id.value='';byId('urlTitle').textContent='导入 URL 节点';
+  const form=byId('urlForm');form.reset();form.elements.url.required=true;form.elements.url.placeholder='ss://、socks:// 或 socks5://';form.elements.op.value='url';form.elements.id.value='';byId('urlTitle').textContent='导入 URL 节点';
  }
  byId(id).showModal()
 }
 function editNode(btn){
- const row=btn.closest('tr'),{host,sort}=row.dataset,d=btn.dataset,share=row.querySelector('[data-url]').dataset;
+ const row=btn.closest('tr'),{host,sort}=row.dataset,d=btn.dataset,share=d;
  if(host==='url'){
   showBox('urlBox');byId('urlTitle').textContent='编辑 URL 节点';
-  const f=byId('urlForm').elements;f.op.value='edit_url';f.id.value=sort;f.namedItem('name').value=share.name;f.url.value=share.url;return;
+  const f=byId('urlForm').elements;f.op.value='edit_url';f.id.value=sort;f.namedItem('name').value=share.name;f.url.value='';f.note.value=d.note;f.url.required=false;f.url.placeholder='留空保留原链接，仅在替换时粘贴新链接';return;
  }
  const f=setupLine(host,true);f.id.value=sort;f.namedItem('name').value=share.name;
- f.role.value=d.role;f.kind.value=d.type;f.method.value=d.method||'2022-blake3-aes-256-gcm';
- f.port.value=d.port;f.sni.value=d.sni;f.dual.checked=d.dual==='1';
- for(const select of [f.agent,f.role])for(const o of select.options)o.disabled=!o.selected;
+ f.note.value=d.note;f.role.value=d.dual==='1'?'dual':d.role;f.kind.value=d.type;f.method.value=d.method||'2022-blake3-aes-256-gcm';
+ f.port.value=d.port;f.sni.value=d.sni;
+ for(const o of f.agent.options)o.disabled=!o.selected;
+ for(const o of f.role.options)o.disabled=(o.value==='relay')!==(d.role==='relay');
  updateLine(false);f.ip.value=d.ip;validateIP();byId('ipHint').textContent='当前监听地址，可手动修改。';
  if(d.role==='exit'&&d.type==='vless')f.kind.options[0].disabled=f.kind.options[0].hidden=false;
  byId('lineBox').showModal();
@@ -148,10 +164,16 @@ function paintCores(states,cores){
  }
 }
 paintCores(...JSON.parse(byId('coreData').textContent));
-function routeNode(id,host,target){
+function routeNode(id,host,target,source){
  const f=byId('routeForm').elements;f.id.value=id;
- for(const o of f.target.options)o.hidden=o.disabled=o.dataset.host===host;
+ for(const o of f.target.options)o.hidden=o.disabled=!!o.value&&o.dataset.host===host;
  f.target.value=target;
+ const fillSource=()=>{
+  const opt=f.target.selectedOptions[0],managed=!!opt?.dataset.host;
+  byId('sourceField').hidden=f.source.disabled=!managed;
+  f.source.value=managed?((f.target.value===target&&source)||ips[host]?.[opt.dataset.family]||''):'';
+ };
+ f.target.onchange=fillSource;fillSource();
  byId('routeHint').textContent=[...f.target.options].some(o=>o.value&&!o.disabled)?'':'请先在其他服务器上创建落地，或导入 URL。';
  showBox('routeBox')
 }
@@ -161,25 +183,27 @@ function server(id='',url=''){
  f.panel.value=url||current||f.panel.defaultValue;byId('serverTitle').textContent=id?'重新生成安装命令':'添加服务器';showBox('serverBox')
 }
 function fillIP(){
- const {agent,role,kind,ip}=lineFields(),land=role.value==='exit',ss=kind.value==='shadowsocks';
+ const {agent,role,kind,ip}=lineFields(),land=role.value!=='relay',ss=kind.value==='shadowsocks';
  const addr=ips[agent.value]||{}, family=land?'IPv4 或 IPv6':ss?'IPv6':'IPv4';
  ip.value=land?(addr.ipv4||addr.ipv6||''):ss?(addr.ipv6||''):(addr.ipv4||'');
  ip.placeholder='手动填写 '+family;
  byId('ipHint').textContent=(ip.value?'已填入 Agent 上报的地址，可手动修改。':'未获取到 '+family+'，请检查 Agent 版本或手动填写。')+(ss&&!land?' 直连 SS2022 仅支持 IPv6。':'');
  validateIP();
 }
-function validateIP(){const {ip,role,kind}=lineFields();ip.setCustomValidity(role.value!=='exit'&&kind.value==='shadowsocks'&&ip.value&&!ip.value.includes(':')?'SS2022 直连仅支持 IPv6':'')}
+function validateIP(){const {ip,role,kind}=lineFields();ip.setCustomValidity(role.value==='relay'&&kind.value==='shadowsocks'&&ip.value&&!ip.value.includes(':')?'SS2022 直连仅支持 IPv6':'')}
 function updateLine(reset){
- const {role,kind,sni,method}=lineFields(),land=role.value==='exit';
- byId('dualField').hidden=lineFields().dual.disabled=!land;
+ const {role,kind,sni,method}=lineFields(),land=role.value!=='relay';
+ byId('dualHint').hidden=!land;
  kind.options[0].disabled=kind.options[0].hidden=land;
  if(reset){kind.value=land?'shadowsocks':'vless';method.selectedIndex=land?0:1}
  const reality=kind.value==='vless';
+ byId('ssFields').hidden=byId('ssFields').disabled=reality;byId('realityFields').hidden=byId('realityFields').disabled=!reality;
  byId('methodField').hidden=method.disabled=reality;
  byId('sniField').hidden=sni.disabled=!reality;sni.required=reality;
  fillIP();
 }
 document.addEventListener('change',e=>{
+ if(e.target.name==='role'&&lineFields()?.op.value==='edit'){byId('dualHint').hidden=false;return}
  if(e.target.name==='agent'&&e.target.form===byId('lineForm'))e.target.form.action='/?page=nodes#'+e.target.value;
  if(e.target.form===byId('lineForm')&&['agent','kind','role'].includes(e.target.name))updateLine(e.target.name==='role')
 });
@@ -214,7 +238,7 @@ async function navigateTo(url,push=true){
   const doc=new DOMParser().parseFromString(await r.text(),'text/html'),main=doc.querySelector('main');
   if(!main){location.assign('/');return}
   document.querySelector('main').replaceWith(main);paintCores(...JSON.parse(byId('coreData').textContent));
-  ips=JSON.parse(byId('ipData').textContent);
+  initHardware();ips=JSON.parse(byId('ipData').textContent);
   for(const a of document.querySelectorAll('aside a'))a.classList.toggle('active',doc.querySelector('aside a.active').getAttribute('href')===a.getAttribute('href'));
   if(push)history.pushState({},'',url);
   selectTab(location.hash.slice(1));window.scrollTo(0,0);
@@ -298,4 +322,5 @@ async function refreshStatus(){
  }catch{if(label)label.textContent='心跳刷新失败，当前显示上次状态'}
 }
 setInterval(refreshStatus,5000);
+{% include 'monitor.js' %}
 </script>{% endif %}</body></html>

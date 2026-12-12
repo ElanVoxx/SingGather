@@ -1,0 +1,14 @@
+{% if page=='overview' %}
+<section class=monitor>
+<div class="panelHead row"><h2>本机资源</h2><small id=uptime>面板所在主机</small></div>
+<div class=meters>{% for key,title,color in [('cpu','CPU','#285ce7'),('memory','内存','#15996c'),('disk','数据盘','#8258cf'),('swap','交换空间','#d97919')] %}
+<div class=meter style="--tone:{{color}}"><small>{{title}}</small><b id="{{key}}Pct">—</b><div class=bar><i id="{{key}}Bar"></i></div><small id="{{key}}Caption">等待读数</small></div>
+{% endfor %}</div></section>
+<div class=dashgrid><section><div class="panelHead row"><h2>网络速率</h2><small>最近 60 次采样</small></div>
+<div class=netinfo><span>↓ 接收 <b id=rxRate>—</b></span><span>↑ 发送 <b id=txRate>—</b></span></div>
+<div class=plot><small id=peak></small><svg viewBox="0 0 590 140" width="100%" height="155" preserveAspectRatio="none" aria-label="本机网络收发速率">
+{% for y in [4,37,70,103,136] %}<path d="M0 {{y}}H590" stroke="#e9ebef" stroke-dasharray="4 3"/>{% endfor %}
+<polyline id=rxLine fill=none stroke="#285ce7" stroke-width="2" vector-effect="non-scaling-stroke"/><polyline id=txLine fill=none stroke="#12a270" stroke-width="2" vector-effect="non-scaling-stroke"/></svg><div class=row><small id=plotHint>等待下一次采样</small><small>现在</small></div></div></section>
+<section><div class="panelHead row"><h2>主机信息</h2><small>本机</small></div><dl>{% for id,label in [('model','处理器'),('arch','架构'),('cores','逻辑核心'),('system','系统内核'),('load','负载 · 1 / 5 / 15 分钟')] %}<div><dt>{{label}}</dt><dd id="host-{{id}}">—</dd></div>{% endfor %}</dl></section></div>
+<script type="application/json" id=metrics>{{metrics|tojson}}</script>
+{% endif %}

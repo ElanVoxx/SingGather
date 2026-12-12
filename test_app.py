@@ -186,6 +186,85 @@ class Cases(unittest.TestCase):
             )
             urlopen.assert_called_once()
 
+    def test_locked_exit(self):
+        from contract import validate_response
+
+        nodes = {"a": dict(role="agent", name="A"), "b": dict(role="agent", name="B")}
+        panel.change(
+            nodes,
+            line(
+                name="dual",
+                role="dual",
+                agent="b",
+                kind="shadowsocks",
+                note="do not export",
+            ),
+        )
+        target = list(nodes)[-1]
+        old = config(nodes, "b")["inbounds"][0]["password"]
+        self.assertEqual(config(nodes, "b")["route"]["rules"], [])
+        panel.change(nodes, line())
+        entry = list(nodes)[-1]
+        panel.change(
+            nodes, dict(op="route", id=entry, target=target, source="192.0.2.33")
+        )
+        b = config(nodes, "b")
+        self.assertNotEqual(old, b["inbounds"][0]["password"])
+        self.assertEqual(
+            config(nodes, "a")["outbounds"][1]["password"], b["inbounds"][0]["password"]
+        )
+        self.assertEqual(b["route"]["rules"][0]["source_ip_cidr"], ["192.0.2.33/32"])
+        self.assertEqual(b["route"]["rules"][-1]["action"], "reject")
+        self.assertNotIn("do not export", json.dumps(b))
+        for host in ("a", "b"):
+            reply = panel.heartbeat(nodes, host, "", "")
+            validate_response(reply)
+            with self.assertRaises(ValueError):
+                validate_response(dict(reply, update="forbidden"))
+            reply["config"]["inbounds"][0]["unexpected_option"] = True
+            with self.assertRaises(ValueError):
+                validate_response(reply)
+        panel.change(nodes, dict(op="route", id=entry, target=""))
+        self.assertEqual(config(nodes, "b")["inbounds"][0]["password"], old)
+        panel.change(
+            nodes,
+            line(
+                op="edit",
+                id=target,
+                agent="b",
+                name="locked",
+                kind="shadowsocks",
+                role="exit",
+            ),
+        )
+        self.assertEqual(config(nodes, "b")["route"]["rules"][0]["action"], "reject")
+
+    def test_key_edits(self):
+        nodes = {"a": dict(role="agent", name="A")}
+        panel.change(nodes, line())
+        entry = list(nodes)[-1]
+        old = nodes[entry]["outbound"]
+        panel.change(nodes, line(op="edit", id=entry, note="test", short_id="ab12"))
+        current = nodes[entry]["outbound"]
+        self.assertEqual(current["uuid"], old["uuid"])
+        self.assertEqual(current["tls"]["reality"]["short_id"], "ab12")
+        with self.assertRaises(ValueError):
+            panel.change(nodes, line(op="edit", id=entry, private_key="bad"))
+        self.assertEqual(nodes[entry]["outbound"], current)
+        panel.change(nodes, line(op="edit", id=entry, rotate="on"))
+        self.assertNotEqual(nodes[entry]["outbound"]["uuid"], old["uuid"])
+
+    def test_hardware(self):
+        panel.app.config.update(TESTING=True, SECRET_KEY="test")
+        client = panel.app.test_client()
+        self.assertEqual(client.get("/api/hardware").status_code, 403)
+        with client.session_transaction() as s:
+            s.update(admin=True, csrf="test")
+        self.assertGreater(client.get("/api/hardware").json["disk"], 0)
+        html = client.get("/").text
+        self.assertNotIn("<table>", html)
+        self.assertIn("本机资源", html)
+
     def test_routes(self):
         nodes = {"a": dict(role="agent", name="a"), "b": dict(role="agent", name="b")}
         for idx, kind in enumerate(("vless", "shadowsocks")):
@@ -197,6 +276,7 @@ class Cases(unittest.TestCase):
                     role="exit",
                     kind="shadowsocks",
                     port=5000 + idx,
+                    ip="2001:db8::2",
                 ),
             )
             target = list(nodes)[-1]
@@ -266,7 +346,7 @@ class Cases(unittest.TestCase):
                     nodes, "local", "", "", dict(core_state="running", version="1.14.9")
                 )
                 self.assertEqual((r["paused"], r["generation"]), (hold, generation))
-                self.assertEqual(before, r["config"])
+                self.assertNotEqual(before, r["config"])
 
     def test_agent_lifecycle(self):
         import agent
@@ -383,8 +463,8 @@ class Cases(unittest.TestCase):
             self.assertEqual(c.post("/install", data={"code": "bad"}).status_code, 403)
             script = c.post("/install", data={"code": code})
             self.assertEqual(script.status_code, 200)
-            self.assertIn("set -- --enroll", script.text)
-            token = re.search(r"token='([^']+)'", script.text)[1]
+            token = script.text
+            self.assertRegex(token, r"^[A-Za-z0-9_-]{43}$")
             self.assertNotIn(token, r.text)
             self.assertEqual(c.post("/install", data={"code": code}).status_code, 403)
             a = next(iter(panel.read()))

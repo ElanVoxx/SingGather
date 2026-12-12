@@ -5,7 +5,7 @@ generated=
 # Use the official stable image as a binary source, not a second daemon.
 core_args=()
 prepare_core(){
-  local source=ghcr.io/sagernet/sing-box:latest cid tmp version
+  local source=ghcr.io/sagernet/sing-box:${1:-v1.14.9} cid tmp version
   docker pull "$source"
   cid=$(docker create "$source" version)
   tmp=$(mktemp "$dir/.sb.XXXXXX")
@@ -15,6 +15,7 @@ prepare_core(){
   docker rm "$cid" >/dev/null
   chmod 755 "$tmp"
   version=$(docker run --rm -v "$tmp:/usr/local/bin/sing-box:ro" "$image" sing-box version | awk 'NR==1{print $3}')
+  [[ v$version == "${source##*:}" ]] || { echo '核心版本不匹配'; return 1; }
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '未取得官方稳定版本'; return 1; }
   mv -f -- "$tmp" "$dir/sing-box-$version"
   core_args=(-v "$dir/sing-box-$version:/usr/local/bin/sing-box:ro")
@@ -61,6 +62,12 @@ fi
 if [[ ${1:-} == --enroll ]]; then
   role=2
   op=1
+  panel=${2:-}
+  ticket=${3:-}
+  [[ $panel =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ && $ticket =~ ^code=[A-Za-z0-9_-]{43}$ ]] || { echo '安装参数无效，请在面板重新生成命令'; exit 1; }
+  [[ ! -f /opt/singboxgather/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
+  token=$(curl -fsS --max-time 20 --data "$ticket" "$panel/install")
+  [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]] || { echo '面板返回非令牌数据，已拒绝'; exit 1; }
   SG_IMAGE=ghcr.io/elanvoxx/singboxgather:latest
 else
 exec </dev/tty
@@ -224,7 +231,10 @@ case $op in
     docker inspect "$name" >/dev/null
     if [[ $op == 5 ]]; then
       image=$(docker inspect -f '{{.Image}}' "$name")
-      prepare_core
+      read -rp '输入确认要安装的稳定核心版本（如 1.14.9，回车取消）: ' requested
+      [[ -n $requested ]] || exit 0
+      [[ $requested =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '版本号无效'; exit 1; }
+      prepare_core "v$requested"
       config=live.json
       if [[ $role == 1 ]]; then config=local/live.json; fi
       if [[ -f $dir/$config ]]; then

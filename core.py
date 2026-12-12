@@ -1,5 +1,6 @@
 from copy import deepcopy
 import base64
+import hmac
 import secrets
 import uuid
 import re
@@ -163,13 +164,103 @@ def build(form, previous=None):
     return inbound, outbound
 
 
+def edit_credentials(inbound, outbound, form):
+    def key(text, size):
+        try:
+            raw = decode(text.strip())
+        except ValueError:
+            raise ValueError("密钥必须为有效 Base64") from None
+        if len(raw) != size:
+            raise ValueError(f"密钥解码后必须为 {size} 字节")
+        return raw
+
+    rotate = form.get("rotate") == "on"
+    if inbound["type"] == "shadowsocks":
+        size = METHODS[inbound["method"]]
+        if rotate or form.get("ss_key"):
+            raw = secrets.token_bytes(size) if rotate else key(form["ss_key"], size)
+            inbound["password"] = outbound["password"] = base64.b64encode(raw).decode()
+        return
+    ir = inbound["tls"]["reality"]
+    out = outbound["tls"]["reality"]
+    if rotate or form.get("user_uuid"):
+        try:
+            val = str(uuid.uuid4() if rotate else uuid.UUID(form["user_uuid"].strip()))
+        except ValueError:
+            raise ValueError("UUID 格式错误") from None
+        inbound["users"][0]["uuid"] = outbound["uuid"] = val
+    if rotate or form.get("short_id"):
+        sid = secrets.token_hex(8) if rotate else form["short_id"].strip().lower()
+        if not re.fullmatch(r"(?:[0-9a-f]{2}){1,8}", sid):
+            raise ValueError("Short ID 需要 2 到 16 位偶数长度十六进制")
+        ir["short_id"] = [sid]
+        out["short_id"] = sid
+    if rotate or form.get("private_key"):
+        private = (
+            X25519PrivateKey.generate()
+            if rotate
+            else X25519PrivateKey.from_private_bytes(key(form["private_key"], 32))
+        )
+        enc = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
+        ir["private_key"] = enc(private.private_bytes_raw())
+        out["public_key"] = enc(private.public_key().public_bytes_raw())
+
+
+def exit_key(tag, inbound):
+    # A previously distributed client credential must not work in transit mode.
+    raw = decode(inbound["password"])
+    return base64.b64encode(
+        hmac.digest(raw, ("sg-exit:" + tag).encode(), "sha256")[: len(raw)]
+    ).decode()
+
+
+def source_for(entry, dest):
+    ip = ip_address(entry.get("source") or entry["inbound"]["listen"])
+    if ip.version != ip_address(dest["inbound"]["listen"]).version:
+        return None
+    if (
+        ip.is_unspecified
+        or ip.is_multicast
+        or ip.is_loopback
+        or getattr(ip, "ipv4_mapped", None)
+        or "%" in str(ip)
+    ):
+        return None
+    return str(ip) + "/" + str(ip.max_prefixlen)
+
+
 def config(nodes, agent):
     ins, outs, rules = [], [dict(type="direct", tag="direct")], []
     used = set()
+    bindings = {}
+    for entry in nodes.values():
+        if entry.get("target"):
+            bindings.setdefault(entry["target"], []).append(entry)
     for tag, n in nodes.items():
         if n.get("agent") != agent:
             continue
-        ins.append(dict(n["inbound"], tag=tag))
+        inbound = dict(n["inbound"], tag=tag)
+        if n["role"] == "exit" and (not n.get("dual") or tag in bindings):
+            if inbound["type"] == "shadowsocks":
+                inbound["password"] = exit_key(tag, inbound)
+            allowed = sorted(
+                {
+                    src
+                    for entry in bindings.get(tag, [])
+                    if (src := source_for(entry, n))
+                }
+            )
+            if allowed:
+                rules.append(
+                    dict(
+                        inbound=[tag],
+                        source_ip_cidr=allowed,
+                        action="route",
+                        outbound="direct",
+                    )
+                )
+            rules.append(dict(inbound=[tag], action="reject"))
+        ins.append(inbound)
         target = n["target"]
         if target:
             dest = nodes[target]
@@ -181,7 +272,10 @@ def config(nodes, agent):
                 raise ValueError("无效的出口绑定")
             out_tag = "exit-" + target
             if target not in used:
-                outs.append(dict(dest["outbound"], tag=out_tag))
+                outbound = dict(dest["outbound"], tag=out_tag)
+                if dest.get("agent") and outbound["type"] == "shadowsocks":
+                    outbound["password"] = exit_key(target, dest["inbound"])
+                outs.append(outbound)
                 used.add(target)
             rules.append(dict(inbound=[tag], action="route", outbound=out_tag))
     return dict(

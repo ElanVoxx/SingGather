@@ -1,3 +1,4 @@
+from contract import validate_config, validate_response
 import socket
 import hashlib, json, os, subprocess, time
 from pathlib import Path
@@ -11,6 +12,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def start(path):
+    validate_config(json.loads(path.read_bytes()))
     p = subprocess.Popen(["sing-box", "run", "-c", str(path)])
     time.sleep(1)
     if p.poll() is not None:
@@ -60,9 +62,11 @@ def remote_sync():
             },
         )
         with client.open(req, timeout=10) as response:
-            result = json.load(response)
-        if not isinstance(result.get("config"), dict) or not result.get("rev"):
-            raise ValueError("面板响应格式无效，请检查 /sync 反代")
+            body = response.read(4 * 1024 * 1024 + 1)
+            if len(body) > 4 * 1024 * 1024:
+                raise ValueError("面板响应过大")
+            result = json.loads(body)
+        validate_response(result)
         return result
 
     return fetch
@@ -105,7 +109,7 @@ def main(local_sync=None):
                             json.loads(live.read_bytes()), sort_keys=True
                         ).encode()
                     ).hexdigest()
-                except (RuntimeError, ValueError):
+                except (RuntimeError, ValueError, KeyError, TypeError):
                     error = "start"
             state = (
                 "paused"

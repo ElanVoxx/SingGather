@@ -1,3 +1,4 @@
+import hardware
 import re
 from ipaddress import ip_address
 import agent
@@ -7,7 +8,15 @@ import json, os, secrets, sys, threading, time, hashlib
 from pathlib import Path
 from flask import Flask, request, session, render_template, abort, redirect
 from werkzeug.security import generate_password_hash, check_password_hash
-from core import build, external, config, share_url, split_link
+from core import (
+    build,
+    external,
+    config,
+    share_url,
+    split_link,
+    edit_credentials,
+    source_for,
+)
 
 app = Flask(__name__)
 app.config.update(
@@ -36,16 +45,12 @@ def endpoint(value):
 
 
 def enrollment_command(url, code):
-    # Check local state before spending the single-use ticket.
+    # The panel supplies only a ticket; the operator obtains the installer from the repository.
     return (
-        '(set -e; set -- bash; if [ "$(id -u)" != 0 ]; then '
-        'command -v sudo >/dev/null || { echo "未安装 sudo，请切换到 root 后重试"; exit 1; }; '
-        'set -- sudo bash; fi; "$@" -c \''
-        "set -e; if [[ -f /opt/singboxgather/agent/settings ]]; then "
-        'echo "发现已有 Agent 配置 /opt/singboxgather/agent/settings，未覆盖。请运行 docker ps -a --filter name=sg-agent 检查容器。"; exit 1; fi; '
-        'umask 077; f=$(mktemp); trap "rm -f -- \\"\\$f\\"" EXIT; '
-        'curl -fsS --data "$1" "$2" -o "$f"; bash "$f"'
-        f"' sg-agent code={code} {endpoint(url)}/install)"
+        "(set -e; umask 077; f=$(mktemp); trap 'rm -f -- \"$f\"' EXIT; "
+        'curl -fsS https://raw.githubusercontent.com/ElanVoxx/SingboxGather/main/install.sh -o "$f"; '
+        'set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; '
+        f'"$@" "$f" --enroll {endpoint(url)} code={code})'
     )
 
 
@@ -58,20 +63,12 @@ def install():
             if expiry <= time.time() or id not in nodes:
                 tickets.pop(id)
             elif secrets.compare_digest(code, hashed):
-                address = endpoint(nodes[id]["panel"])
                 token = secrets.token_urlsafe(32)
-                script = (
-                    Path(__file__).with_name("install.sh").read_text(encoding="utf8")
-                )
                 nodes[id]["hash"] = digest(token)
                 save(store, nodes)
                 tickets.pop(id)
                 status.pop(id, None)
-                return (
-                    f"set -- --enroll\npanel='{address}'\ntoken='{token}'\n" + script,
-                    200,
-                    {"Content-Type": "text/plain; charset=utf-8"},
-                )
+                return token, 200, {"Content-Type": "text/plain; charset=utf-8"}
     abort(403)
 
 
@@ -225,6 +222,17 @@ def change(nodes, f):
             )
         ):
             raise ValueError("请选择其他服务器上的落地节点")
+        source = f.get("source", "").strip()
+        if target and nodes[target].get("agent"):
+            dest = nodes[target]
+            if not source:
+                version = ip_address(dest["inbound"]["listen"]).version
+                source = addresses.get(entry["agent"], {}).get("ipv" + str(version), "")
+            if not source_for(dict(entry, source=source), dest):
+                raise ValueError("请填写与落地同地址族的入口服务器实际出口 IP")
+        else:
+            source = ""
+        entry["source"] = source
         entry["target"] = target
         return
     if op == "local":
@@ -250,6 +258,8 @@ def change(nodes, f):
                 raise ValueError("请选择服务器")
             nodes[id]["panel"] = address
             return id
+    if op in ("line", "edit") and f.get("role") == "dual":
+        f = dict(f, role="exit", dual="on")
     editing = op in ("edit", "edit_url")
     previous = None
     if editing:
@@ -257,9 +267,16 @@ def change(nodes, f):
         previous = nodes[id]
         if previous["role"] == "agent" or bool(previous.get("agent")) != (op == "edit"):
             raise ValueError("节点类型不匹配")
+    note = f.get("note", (previous or {}).get("note", "")).strip()
+    if len(note) > 200:
+        raise ValueError("备注最多 200 个字符")
     name = f.get("name", "").strip()
     if op in ("url", "edit_url"):
-        out = external(f["url"])
+        if previous and not f.get("url", "").strip():
+            out = previous["outbound"]
+            name = name or previous["name"]
+        else:
+            out = external(f["url"])
         name = (
             name or split_link(f["url"])[1] or f"{out['server']}:{out['server_port']}"
         )
@@ -273,7 +290,9 @@ def change(nodes, f):
         nodes[id] = dict(name=name, role="agent", panel=address)
         return id
     if op in ("url", "edit_url"):
-        nodes[id] = dict(previous or {}, name=name, role="exit", outbound=out)
+        nodes[id] = dict(
+            previous or {}, name=name, note=note, role="exit", outbound=out
+        )
         return
     agent, target = f["agent"], f.get("target", "")
     if previous:
@@ -289,6 +308,13 @@ def change(nodes, f):
     ):
         raise ValueError("只能选择其他服务器的落地")
     i, o = build(f, previous)
+    if previous:
+        edit_credentials(i, o, f)
+        if f["role"] == "exit" and any(
+            n.get("target") == id and not source_for(n, dict(inbound=i))
+            for n in nodes.values()
+        ):
+            raise ValueError("请先解除此落地的出口绑定再切换地址族")
     if any(
         n is not previous
         and n.get("agent") == agent
@@ -299,6 +325,7 @@ def change(nodes, f):
         raise ValueError("监听地址和端口重复")
     nodes[id] = dict(
         previous or {},
+        note=note,
         name=name,
         role=f["role"],
         agent=agent,
@@ -385,6 +412,13 @@ def check_core():
         return dict(error="无法获取官方稳定版，请检查面板服务器网络或稍后再试"), 502
 
 
+@app.get("/api/hardware")
+def hardware_stats():
+    if not session.get("admin"):
+        abort(403)
+    return hardware.snapshot()
+
+
 @app.get("/api/status")
 def api_status():
     if not session.get("admin"):
@@ -440,6 +474,8 @@ def index():
             nodes={i: nodes[i] for i in display_order(nodes)},
             states={i: states[i] for i in display_order(nodes) if i in states},
             share_url=share_url,
+            metrics=hardware.snapshot() if page == "overview" else None,
+            bound={n.get("target") for n in nodes.values() if n.get("target")},
             cores=cores,
             addresses=addresses,
             command=command,
