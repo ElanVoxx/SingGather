@@ -4,11 +4,11 @@
 
 ## Debian 13 快速安装
 
-用 root 在面板和每台 Agent 上分别执行。以下命令需要先把代码推送到 GitHub，把 OWNER/SingboxGather 替换为实际仓库。已有本地源码时直接在源码目录执行 `bash install.sh`。
+用 root 在面板和每台 Agent 上分别执行。已有本地源码时直接在源码目录执行 `bash install.sh`。
 
 ```bash
 apt-get update && apt-get install -y git ca-certificates
-git clone https://github.com/OWNER/SingboxGather.git /opt/sg-src && bash /opt/sg-src/install.sh
+git clone https://github.com/ElanVoxx/SingboxGather.git /opt/sg-src && bash /opt/sg-src/install.sh
 ```
 
 选择服务（1 面板 / 2 Agent），再选 1 安装。缺少 Docker 时脚本尝试通过 apt 安装 docker.io。其他 Linux 需预装 Docker 和 Bash。默认本地构建，首次需要访问 Docker Hub、GHCR、Alpine 与 PyPI。再次执行 `bash /opt/sg-src/install.sh` 选择 2 拉取源码并更新、3 删除该服务容器与全部数据、4 重设面板密码并使旧登录失效。卸载不删除源码、Docker 本身或其他主机上的服务。
@@ -18,7 +18,7 @@ git clone https://github.com/OWNER/SingboxGather.git /opt/sg-src && bash /opt/sg
 main 推送触发 Actions 测试并发布 linux/amd64 镜像（latest 和提交 SHA）。需允许 Actions 写入 Packages。公开镜像或已登录 GHCR 的机器可以只下载菜单脚本，免本机构建。仓库名和用户名在镜像地址中用小写。安装和更新都用以下命令：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/SingboxGather/main/install.sh -o /root/sg.sh && SG_IMAGE=ghcr.io/owner/singboxgather:latest bash /root/sg.sh
+curl -fsSL https://raw.githubusercontent.com/ElanVoxx/SingboxGather/main/install.sh -o /root/sg.sh && SG_IMAGE=ghcr.io/elanvoxx/singboxgather:latest bash /root/sg.sh
 ```
 
 ## 连接面板
