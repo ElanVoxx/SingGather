@@ -69,8 +69,6 @@ if [[ ${1:-} == --enroll ]]; then
   ticket=${3:-}
   [[ $panel =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ && $ticket =~ ^code=[A-Za-z0-9_-]{43}$ ]] || { echo '安装参数无效，请在面板重新生成命令'; exit 1; }
   [[ ! -f /opt/singboxgather/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
-  token=$(curl -fsS --max-time 20 --data "$ticket" "$panel/install")
-  [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]] || { echo '面板返回非令牌数据，已拒绝'; exit 1; }
   SG_IMAGE=ghcr.io/elanvoxx/singboxgather:latest
 else
   exec </dev/tty
@@ -99,8 +97,12 @@ fi
 if [[ -z ${SG_IMAGE:-} && ! -f $src/Dockerfile ]]; then SG_IMAGE=ghcr.io/elanvoxx/singboxgather:latest; fi
 build(){
   if ! command -v docker >/dev/null; then
+    echo '正在安装 Docker；若 dpkg 正忙，将等待最多 300 秒。'
     apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y docker.io || {
+      echo 'Docker 安装未完成，尚未兑换接入码。若提示锁被占用，请等待系统更新结束，不要删除锁文件。' >&2
+      exit 1
+    }
     systemctl enable --now docker
   fi
   if [[ -n ${SG_IMAGE:-} ]]; then
@@ -237,7 +239,14 @@ case $op in
       echo "PORT=$port" > "$dir/settings"
       echo "面板: http://127.0.0.1:$port"
     else
-      if [[ ${1:-} != --enroll ]]; then
+      if [[ ${1:-} == --enroll ]]; then
+        # Only redeem after Docker and the core are ready, before stopping any host service.
+        token=$(curl -fsS --max-time 20 --data "$ticket" "$panel/install") || {
+          echo '接入码兑换失败，请检查面板连接；如已过期或使用过，请重新生成安装命令。' >&2
+          exit 1
+        }
+        [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]] || { echo '面板返回非令牌数据，已拒绝'; exit 1; }
+      else
         read -rp '面板 HTTPS 地址: ' panel
         read -rsp 'Agent 令牌: ' token; echo
       fi
