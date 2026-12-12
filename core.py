@@ -1,3 +1,4 @@
+from copy import deepcopy
 import base64
 import secrets
 import uuid
@@ -44,17 +45,34 @@ def share_url(node):
     return f"socks5://{auth}{dest}#{label}"
 
 
+def split_link(raw):
+    raw = raw.strip()
+    if any(c in raw for c in "\r\n\t"):
+        raise ValueError("请一次导入一条节点链接")
+    raw, _, label = raw.partition("#")
+    scheme, sep, body = raw.partition("://")
+    scheme = scheme.lower()
+    if not sep or scheme not in ("ss", "socks", "socks5"):
+        raise ValueError("URL 落地仅支持 SS2022 和 SOCKS5")
+    if "?" in body:
+        raise ValueError("暂不支持插件或附加参数")
+    if scheme == "ss" and "@" not in body:
+        body, _, embedded = decode(body.rstrip("/")).decode().partition("#")
+        label = label or embedded
+    auth, at, host = body.rpartition("@")
+    if at:
+        auth = auth.replace("/", "%2F")
+    return urlsplit(scheme + "://" + auth + at + host), unquote(label).strip()
+
+
 def external(raw):
-    raw = raw.strip().split("#")[0]
-    if raw.startswith("ss://") and "@" not in raw:
-        raw = "ss://" + decode(raw[5:].rstrip("/")).decode()
-    # A raw SS2022 key may contain a slash before the host delimiter.
-    if raw.startswith("ss://2022-") and "@" in raw:
-        auth, host = raw[5:].rsplit("@", 1)
-        raw = "ss://" + auth.replace("/", "%2F") + "@" + host
-    u = urlsplit(raw)
+    u, _ = split_link(raw)
     if not u.hostname or not u.port or u.path not in ("", "/") or u.query:
         raise ValueError("需要单条无插件节点链接")
+    if any(c.isspace() for c in u.hostname) or any(
+        c in u.hostname for c in ("%", "/", "\\")
+    ):
+        raise ValueError("落地地址无效")
     dst = dict(server=u.hostname, server_port=u.port)
     user, pwd = unquote(u.username or ""), unquote(u.password or "")
     if user and u.password is None:
@@ -71,7 +89,7 @@ def external(raw):
     )
 
 
-def build(form):
+def build(form, previous=None):
     addr = ip_address(form["ip"])
     role, kind, port = form["role"], form["kind"], int(form["port"])
     if (
@@ -83,7 +101,8 @@ def build(form):
         raise ValueError("请输入本机具体单播 IP")
     if role not in ("relay", "exit") or not 1 <= port <= 65535:
         raise ValueError("角色或端口无效")
-    if role == "exit" and kind != "shadowsocks":
+    old = previous and previous["inbound"]["type"] == kind
+    if role == "exit" and kind != "shadowsocks" and not old:
         raise ValueError("新建落地仅支持 SS2022")
     inbound = dict(type=kind, listen=str(addr), listen_port=port)
     outbound = dict(type=kind, server=str(addr), server_port=port)
@@ -93,13 +112,23 @@ def build(form):
         method = form.get("method") or (
             "2022-blake3-aes-128-gcm" if role == "exit" else AES
         )
-        key = base64.b64encode(secrets.token_bytes(METHODS[method])).decode()
+        if old and previous["inbound"]["method"] == method:
+            key = previous["inbound"]["password"]
+        else:
+            key = base64.b64encode(secrets.token_bytes(METHODS[method])).decode()
         for d in (inbound, outbound):
             d.update(method=method, password=key)
     elif kind == "vless":
         host = form["sni"].strip()
         if not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}", host):
             raise ValueError("请填写握手域名")
+        if old:
+            i, o = deepcopy(previous["inbound"]), deepcopy(previous["outbound"])
+            i.update(inbound)
+            o.update(outbound)
+            i["tls"]["server_name"] = o["tls"]["server_name"] = host
+            i["tls"]["reality"]["handshake"]["server"] = host
+            return i, o
         key = X25519PrivateKey.generate()
         enc = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
         sid = secrets.token_hex(8)
@@ -136,14 +165,25 @@ def build(form):
 
 def config(nodes, agent):
     ins, outs, rules = [], [dict(type="direct", tag="direct")], []
+    used = set()
     for tag, n in nodes.items():
         if n.get("agent") != agent:
             continue
         ins.append(dict(n["inbound"], tag=tag))
         target = n["target"]
         if target:
-            outs.append(dict(nodes[target]["outbound"], tag="to-" + tag))
-            rules.append(dict(inbound=[tag], action="route", outbound="to-" + tag))
+            dest = nodes[target]
+            if (
+                dest["role"] != "exit"
+                or dest.get("agent") == agent
+                or n["role"] != "relay"
+            ):
+                raise ValueError("无效的出口绑定")
+            out_tag = "exit-" + target
+            if target not in used:
+                outs.append(dict(dest["outbound"], tag=out_tag))
+                used.add(target)
+            rules.append(dict(inbound=[tag], action="route", outbound=out_tag))
     return dict(
         dns=dict(servers=[dict(type="local", tag="system")]),
         inbounds=ins,

@@ -21,9 +21,38 @@ prepare_core(){
   echo "官方 sing-box $version 已就绪"
 }
 
+# Keep the installed core during application upgrades, even on older installations.
+keep_core(){
+  local tmp current mounted
+  mounted=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/usr/local/bin/sing-box"}}{{.Source}}{{end}}{{end}}' "$name")
+  if [[ -n $mounted ]]; then
+    [[ -f $mounted && -x $mounted ]] || { echo '现有核心文件不存在，请先选择 5 更新核心'; return 1; }
+    core_args=(-v "$mounted:/usr/local/bin/sing-box:ro")
+  else
+    tmp=$(mktemp "$dir/.sb.XXXXXX")
+    docker cp -L "$name:/usr/local/bin/sing-box" "$tmp"
+    chmod 755 "$tmp"
+    current=$(docker run --rm -v "$tmp:/usr/local/bin/sing-box:ro" "$image" sing-box version | awk 'NR==1{print $3}')
+    [[ $current =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    mv -f -- "$tmp" "$dir/sing-box-$current"
+    core_args=(-v "$dir/sing-box-$current:/usr/local/bin/sing-box:ro")
+  fi
+  docker run --rm "${core_args[@]}" "$image" sing-box version
+}
+
 if [[ ${1:-} == --verify-core ]]; then
   dir=$(mktemp -d)
   image=sg
+  prepare_core
+  name=$(docker create "${core_args[@]}" "$image")
+  before=${core_args[1]}
+  core_args=()
+  keep_core
+  [[ ${core_args[1]} == "$before" ]]
+  docker rm "$name" >/dev/null
+  name=$(docker create "$image")
+  keep_core
+  docker rm "$name" >/dev/null
   prepare_core
   docker run --rm "${core_args[@]}" "$image" python -m unittest test_app.Cases.test_local_apply test_app.Cases.test_routes
   exit 0
@@ -49,9 +78,9 @@ image=singboxgather:local
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ ${1:-} != --enroll ]]; then
 if [[ $role == 1 ]]; then
-  echo '1 完整安装   2 更新   3 完整卸载   4 重置管理密码'
+  echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 仅更新 sing-box'
 else
-  echo '1 完整安装   2 更新   3 完整卸载'
+  echo '1 完整安装   2 更新 Agent   3 完整卸载   5 仅更新 sing-box'
 fi
 read -rp '选择操作 [1，0 返回]: ' op
 op=${op:-1}
@@ -191,11 +220,21 @@ case $op in
     else
       launch "$name"
     fi;;
-  2)
+  2|5)
     docker inspect "$name" >/dev/null
-    if [[ -d $src/.git ]]; then git -C "$src" pull --ff-only; fi
-    build
-    prepare_core
+    if [[ $op == 5 ]]; then
+      image=$(docker inspect -f '{{.Image}}' "$name")
+      prepare_core
+      config=live.json
+      if [[ $role == 1 ]]; then config=local/live.json; fi
+      if [[ -f $dir/$config ]]; then
+        docker run --rm --network host "${core_args[@]}" -v "$dir:/app/data:ro" "$image" sing-box check -c "/app/data/$config"
+      fi
+    else
+      if [[ -d $src/.git ]]; then git -C "$src" pull --ff-only; fi
+      build
+      keep_core
+    fi
     docker stop "$name"
     docker rename "$name" "$name-old"
     if launch "$name"; then docker rm "$name-old"; else

@@ -122,6 +122,70 @@ class Cases(unittest.TestCase):
         with self.assertRaises(ValueError):
             external("ss://aes-128-gcm:abc@test:80")
 
+    def test_url_routing_and_edits(self):
+        nodes = {"a": dict(role="agent", name="Host")}
+        panel.change(
+            nodes, dict(op="url", url="socks5://u:p%2525@proxy.example:1080#HK%20Exit")
+        )
+        exit_id = list(nodes)[-1]
+        self.assertEqual(nodes[exit_id]["name"], "HK Exit")
+        self.assertEqual(nodes[exit_id]["outbound"]["password"], "p%25")
+        self.assertFalse(config(nodes, "a")["inbounds"])
+        for port in (8001, 8002):
+            panel.change(nodes, line(name=str(port), port=port, target=exit_id))
+        entry = list(nodes)[-1]
+        previous = nodes[entry]["inbound"]
+        panel.change(
+            nodes,
+            line(op="edit", id=entry, name="edited", port=9000, sni="www.example.org"),
+        )
+        self.assertEqual(previous["users"], nodes[entry]["inbound"]["users"])
+        self.assertEqual(
+            previous["tls"]["reality"]["private_key"],
+            nodes[entry]["inbound"]["tls"]["reality"]["private_key"],
+        )
+        self.assertEqual(nodes[entry]["target"], exit_id)
+        panel.change(
+            nodes, dict(op="edit_url", id=exit_id, url="socks://[2001:db8::2]:1081#New")
+        )
+        cfg = config(nodes, "a")
+        self.assertEqual(len(cfg["outbounds"]), 2)
+        self.assertEqual(cfg["outbounds"][1]["server_port"], 1081)
+        self.assertEqual([i["listen_port"] for i in cfg["inbounds"]], [8001, 9000])
+        self.assertEqual(
+            [r["outbound"] for r in cfg["route"]["rules"]], ["exit-" + exit_id] * 2
+        )
+        with self.assertRaises(ValueError):
+            panel.change(nodes, dict(op="route", id=exit_id, target=entry))
+        with self.assertRaises(ValueError):
+            panel.change(nodes, line(op="edit", id=entry, role="exit"))
+        with self.assertRaises(ValueError):
+            panel.change(nodes, line(op="edit", id=entry, port=8001))
+        if shutil.which("sing-box"):
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "cfg.json"
+                path.write_text(json.dumps(cfg))
+                subprocess.run(["sing-box", "check", "-c", str(path)], check=True)
+
+    def test_check_is_manual(self):
+        from io import BytesIO
+
+        panel.app.config.update(TESTING=True, SECRET_KEY="test")
+        client = panel.app.test_client()
+        with patch(
+            "panel.urlopen", return_value=BytesIO(b'{"tag_name":"v1.2.3"}')
+        ) as urlopen:
+            self.assertEqual(client.post("/api/check-core").status_code, 403)
+            with client.session_transaction() as session:
+                session.update(admin=True, csrf="test")
+            client.get("/api/status")
+            urlopen.assert_not_called()
+            self.assertEqual(
+                client.post("/api/check-core", data={"csrf": "test"}).json["version"],
+                "1.2.3",
+            )
+            urlopen.assert_called_once()
+
     def test_routes(self):
         nodes = {"a": dict(role="agent", name="a"), "b": dict(role="agent", name="b")}
         for idx, kind in enumerate(("vless", "shadowsocks")):

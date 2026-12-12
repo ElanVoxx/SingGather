@@ -2,11 +2,12 @@ import re
 from ipaddress import ip_address
 import agent
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 import json, os, secrets, sys, threading, time, hashlib
 from pathlib import Path
 from flask import Flask, request, session, render_template, abort, redirect
 from werkzeug.security import generate_password_hash, check_password_hash
-from core import build, external, config, share_url
+from core import build, external, config, share_url, split_link
 
 app = Flask(__name__)
 app.config.update(
@@ -249,21 +250,37 @@ def change(nodes, f):
                 raise ValueError("请选择服务器")
             nodes[id]["panel"] = address
             return id
-    name = f["name"].strip()
+    editing = op in ("edit", "edit_url")
+    previous = None
+    if editing:
+        id = f["id"]
+        previous = nodes[id]
+        if previous["role"] == "agent" or bool(previous.get("agent")) != (op == "edit"):
+            raise ValueError("节点类型不匹配")
+    name = f.get("name", "").strip()
+    if op in ("url", "edit_url"):
+        out = external(f["url"])
+        name = (
+            name or split_link(f["url"])[1] or f"{out['server']}:{out['server_port']}"
+        )
     if (
         name == "面板本机"
         or not 0 < len(name) <= 60
-        or any(n["name"] == name for n in nodes.values())
+        or any(k != id and n["name"] == name for k, n in nodes.items())
     ):
         raise ValueError("名称为空、过长或重复")
     if op == "agent":
         nodes[id] = dict(name=name, role="agent", panel=address)
         return id
-    if op == "url":
-        nodes[id] = dict(name=name, role="exit", outbound=external(f["url"]))
+    if op in ("url", "edit_url"):
+        nodes[id] = dict(previous or {}, name=name, role="exit", outbound=out)
         return
     agent, target = f["agent"], f.get("target", "")
-    if op != "line" or nodes[agent]["role"] != "agent":
+    if previous:
+        if agent != previous["agent"] or f["role"] != previous["role"]:
+            raise ValueError("编辑时不能更换服务器或角色")
+        target = previous["target"]
+    if op not in ("line", "edit") or nodes[agent]["role"] != "agent":
         raise ValueError("请选择 Agent")
     if target and (
         f["role"] != "relay"
@@ -271,15 +288,17 @@ def change(nodes, f):
         or nodes[target].get("agent") == agent
     ):
         raise ValueError("只能选择其他服务器的落地")
-    i, o = build(f)
+    i, o = build(f, previous)
     if any(
-        n.get("agent") == agent
+        n is not previous
+        and n.get("agent") == agent
         and n["inbound"]["listen_port"] == i["listen_port"]
         and n["inbound"]["listen"] == i["listen"]
         for n in nodes.values()
     ):
         raise ValueError("监听地址和端口重复")
     nodes[id] = dict(
+        previous or {},
         name=name,
         role=f["role"],
         agent=agent,
@@ -337,6 +356,33 @@ def reorder():
             nodes[item]["rank"] = rank
         save(store, nodes)
     return "", 204
+
+
+@app.post("/api/check-core")
+def check_core():
+    if (
+        not session.get("admin")
+        or not session.get("csrf")
+        or request.form.get("csrf") != session.get("csrf")
+    ):
+        abort(403)
+    req = Request(
+        "https://api.github.com/repos/SagerNet/sing-box/releases/latest",
+        headers={"User-Agent": "SingboxGather"},
+    )
+    try:
+        with urlopen(req, timeout=8) as response:
+            release = json.load(response)
+        tag = release["tag_name"]
+        if (
+            not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)
+            or release.get("prerelease")
+            or release.get("draft")
+        ):
+            raise ValueError()
+        return dict(version=tag[1:])
+    except (OSError, KeyError, TypeError, ValueError):
+        return dict(error="无法获取官方稳定版，请检查面板服务器网络或稍后再试"), 502
 
 
 @app.get("/api/status")
