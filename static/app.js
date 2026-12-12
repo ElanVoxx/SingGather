@@ -7,6 +7,7 @@ const lineFields = () => byId('lineForm')?.elements;
 function setupLine(host, editing) {
   const form = byId('lineForm');
   form.reset();
+  byId('legacyExit').hidden = true;
   byId('keyEdit').hidden = !editing;
   byId('keyEdit').open = false;
   const f = lineFields();
@@ -16,6 +17,7 @@ function setupLine(host, editing) {
   byId('editHint').hidden = !editing;
   for (const select of [f.agent, f.role])
     for (const o of select.options) o.disabled = false;
+  f.role.value = 'relay';
   if (host && host !== 'url') f.agent.value = host;
   form.action = '/?page=nodes#' + f.agent.value;
   return f;
@@ -24,7 +26,8 @@ function setupLine(host, editing) {
 function showBox(id, host) {
   if (id === 'lineBox' && lineFields()) {
     setupLine(host || selected, false);
-    updateLine(true);
+    setProtocols('vless');
+    updateLine();
   } else if (id === 'urlBox') {
     const form = byId('urlForm');
     form.reset();
@@ -63,8 +66,8 @@ function editNode(btn) {
   f.namedItem('name').value = share.name;
   f.note.value = d.note;
   f.role.value = d.dual === '1' ? 'dual' : d.role;
-  f.kind.value = d.type;
-  f.method.value = d.method || '2022-blake3-aes-256-gcm';
+  setProtocols(d.type);
+  if (d.method) f.method.value = d.method;
   f.port.value = d.port;
   f.sni.value = d.sni;
   for (const o of f.agent.options) o.disabled = !o.selected;
@@ -73,7 +76,7 @@ function editNode(btn) {
   f.ip.value = d.ip;
   validateIP();
   byId('ipHint').textContent = '当前监听地址，可手动修改。';
-  if (d.role === 'exit' && d.type === 'vless') f.kind.options[0].disabled = f.kind.options[0].hidden = false;
+  byId('legacyExit').hidden = !(d.role === 'exit' && d.type === 'vless');
   byId('lineBox').showModal();
 }
 async function checkCore(btn) {
@@ -204,36 +207,48 @@ function validateIP() {
     ':') ? 'SS2022 直连仅支持 IPv6' : '')
 }
 
-function updateLine(reset) {
-  const {
-    role,
-    kind,
-    sni,
-    method
-  } = lineFields(), land = role.value !== 'relay';
-  byId('dualHint').hidden = !land;
-  kind.options[0].disabled = kind.options[0].hidden = land;
-  if (reset) {
-    kind.value = land ? 'shadowsocks' : 'vless';
-    method.selectedIndex = land ? 0 : 1
-  }
-  const reality = kind.value === 'vless';
+function setProtocols(preferred) {
+  const { role, kind, method } = lineFields();
+  const direct = role.value === 'relay';
+  kind.dataset.direct = String(direct);
+  kind.replaceChildren();
+  if (direct) kind.add(new Option('VLESS · REALITY', 'vless'));
+  kind.add(new Option('SS2022', 'shadowsocks'));
+  kind.value = direct ? preferred : 'shadowsocks';
+  method.value = direct ? '2022-blake3-aes-256-gcm' : '2022-blake3-aes-128-gcm';
+}
+
+function updateLine(refreshAddress = true) {
+  const { role, kind, sni, method } = lineFields();
+  const reality = role.value === 'relay' && kind.value === 'vless';
+  byId('dualHint').hidden = role.value === 'relay';
   byId('ssFields').hidden = byId('ssFields').disabled = reality;
   byId('realityFields').hidden = byId('realityFields').disabled = !reality;
   byId('methodField').hidden = method.disabled = reality;
-  byId('sniField').hidden = sni.disabled = !reality;
+  byId('sniField').hidden = byId('sniPreset').disabled = sni.disabled = !reality;
   sni.required = reality;
-  fillIP();
+  if (refreshAddress) fillIP();
 }
+
 document.addEventListener('change', e => {
-  if (e.target.name === 'role' && lineFields()?.op.value === 'edit') {
-    byId('dualHint').hidden = false;
-    return
-  }
   const field = e.target;
-  if (!field.form || field.form.id !== 'lineForm') return;
-  if (field.name === 'agent') field.form.action = '/?page=nodes#' + field.value;
-  if (['agent', 'kind', 'role'].includes(field.name)) updateLine(field.name === 'role');
+  // The hidden input named "id" shadows HTMLFormElement.id.
+  if (!field.form || field.form !== byId('lineForm')) return;
+  const f = lineFields();
+  if (field === byId('sniPreset')) {
+    if (field.value) f.sni.value = field.value;
+    field.value = '';
+    return;
+  }
+  if (field === f.role) {
+    // Switching between exit roles must not discard an edited address or cipher.
+    const sameFamily = (f.role.value === 'relay') === (f.kind.dataset.direct === 'true');
+    if (!sameFamily) setProtocols('vless');
+    updateLine(!sameFamily);
+  } else if (field === f.agent || field === f.kind) {
+    field.form.action = '/?page=nodes#' + f.agent.value;
+    updateLine();
+  }
 });
 document.addEventListener('input', e => {
   if (e.target.name === 'ip') validateIP()

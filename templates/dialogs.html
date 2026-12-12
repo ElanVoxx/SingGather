@@ -69,9 +69,8 @@
 <option value=exit>落地</option>
 <option value=dual>落地（可直连）</option></select></label>
 <label>协议
-<select name=kind>
-<option value=vless>VLESS · REALITY</option>
-<option value=shadowsocks>SS2022</option></select></label></div>
+<select name=kind required></select></label></div>
+<p id=legacyExit class=notice hidden>此旧节点使用 REALITY，保存后会改为 SS2022 并生成新密钥。取消则保留原配置。</p>
 <small id=dualHint hidden>普通落地仅供出口使用。「落地（可直连）」仅在未绑定时允许直连。</small>
 <label id=methodField>加密方法
 <select name=method>{% for m in ['aes-128-gcm','aes-256-gcm','chacha20-poly1305'] %}
@@ -81,8 +80,17 @@
 <input name=ip required><small id=ipHint></small>
 端口
 <input name=port type=number min=1 max=65535 value=443 required>
-<label id=sniField>REALITY 握手域名
-<input name=sni placeholder="example.com"></label>
+<div id=sniField>
+<label for=sni>REALITY 握手域名</label>
+<div class=sniControls>
+<input id=sni name=sni placeholder="选择预置域名或手动填写" autocomplete=off spellcheck=false>
+<select id=sniPreset aria-label="选择预置握手域名">
+<option value="">预置域名</option>
+{% for host in ['ts4.tc.mm.bing.net','ts1.tc.mm.bing.net','icloud.cdn-apple.com','www.tesla.com','addons.mozilla.org'] %}
+<option value="{{host}}">{{host}}</option>
+{% endfor %}
+</select>
+</div></div>
 备注
 <input name=note maxlength=200 placeholder="选填，仅在面板显示">
 <details class=keyEdit id=keyEdit hidden><summary>高级 · 修改密钥</summary><small>留空保留当前密钥。修改后需要重新分发链接。不会回显私钥。</small>

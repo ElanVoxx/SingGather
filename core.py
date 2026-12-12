@@ -108,8 +108,8 @@ def build(form, previous=None):
     if role not in ("relay", "exit") or not 1 <= port <= 65535:
         raise ValueError("角色或端口无效")
     old = previous and previous["inbound"]["type"] == kind
-    if role == "exit" and kind != "shadowsocks" and not old:
-        raise ValueError("新建落地仅支持 SS2022")
+    if role == "exit" and kind != "shadowsocks":
+        raise ValueError("落地和落地（可直连）仅支持 SS2022")
     inbound = dict(type=kind, listen=str(addr), listen_port=port)
     outbound = dict(type=kind, server=str(addr), server_port=port)
     if kind == "shadowsocks":

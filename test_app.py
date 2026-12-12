@@ -36,6 +36,21 @@ class Cases(unittest.TestCase):
         build(line(kind="shadowsocks", ip="2001:db8::1"))
         build(line(role="exit", kind="shadowsocks"))
 
+    def test_exit_protocol_create_and_edit(self):
+        nodes = {"a": dict(role="agent", name="A")}
+        for role in ("exit", "dual"):
+            with self.assertRaises(ValueError):
+                panel.change(nodes, line(role=role))
+        panel.change(nodes, line(role="exit", kind="shadowsocks", method=""))
+        node_id = list(nodes)[-1]
+        self.assertEqual(nodes[node_id]["inbound"]["method"], "2022-blake3-aes-128-gcm")
+        for role in ("exit", "dual"):
+            with self.assertRaises(ValueError):
+                panel.change(nodes, line(op="edit", id=node_id, role=role))
+        previous = dict(inbound=build(line())[0])
+        with self.assertRaises(ValueError):
+            build(line(role="exit"), previous)
+
     def test_routing_and_addresses(self):
         with self.assertRaises(ValueError):
             build(line(role="exit"))

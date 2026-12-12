@@ -145,3 +145,7 @@ section { overflow: hidden; margin: 16px 0; }
   .netinfo { gap: 14px; padding: 12px; }
   .coreOps button { padding: 4px 6px; }
 }
+
+.sniControls { display: grid; grid-template-columns: minmax(0, 1fr) 112px; gap: 8px; }
+.sniControls select { min-width: 0; cursor: pointer; }
+[hidden] { display: none !important; }
