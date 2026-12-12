@@ -18,12 +18,13 @@ curl -fsSL https://raw.githubusercontent.com/ElanVoxx/SingboxGather/main/install
    }
    ```
 
-3. 登录后，在 **服务器** 中选择 **启用本机**，或点击 **添加服务器**，复制一次性命令到远程 VPS 执行。远端需安装 `curl`。如果检测到旧 sing-box，请先备份，确认接管后原服务会被替换。
-
-再次运行 `bash /root/sg.sh` 可更新、卸载或重置面板密码。更新面板会同时更新内置 Agent；独立 Agent 需登录对应 VPS 更新。普通更新保留 sing-box 版本。
+3. 远程 VPS：在面板的「服务器 → 添加服务器」复制一次性命令，登录目标机执行。需要 systemd、Bash、curl、CA 证书、tar 和 sha256sum，支持 Linux amd64 / arm64。**远程不安装 Docker、Go 或 Python**。如果检测到旧 sing-box，请先备份。仅在输入 `MIGRATE` 后才接管标准安装，不导入原服务的线路。
+4. 更新旧版：先备份，在管理服务器运行上面的新版脚本，选择 **1 → 2**。程序首次连接空的 PostgreSQL 时导入旧 `nodes.json`。Caddy 若只放行部分路径，请允许 `/install`、`/agent/ws`（WebSocket）和 `/sync`（旧版）；全站反代不必改。
+5. 已安装 Docker Agent 的 VPS：下载相同的新版脚本并选择 **2 → 6**，确认迁移。旧容器保留为停止状态，不会移除 Docker。新原生 Agent 后续更新选 **2 → 2**。普通升级保留 sing-box 版本，不选 5。内置 Agent 随面板升级。
 
 ## 功能介绍
 
+- **架构**：管理端 Docker 运行 Go 控制入口、Python 配置与页面服务及独立 PostgreSQL。远程为 Go 原生 Agent，通过 WSS 主动连接，不开放管理端口。用 `systemctl status sg-agent` 查看运行状态，`journalctl -u sg-agent -n 50` 查看日志。
 - **概览**：查看服务器在线情况、节点数量、本机 CPU、内存、磁盘占用和网络速率。
 - **服务器**：管理本机和远程 Agent，查看配置同步状态，暂停、启动、重启 sing-box，手动检测版本。
 - **面板日志**：按服务器筛选最近 300 条同步与核心事件，查看失败原因、重新下发配置。服务器页可对比上次确认和面板目标的脱敏 JSON。

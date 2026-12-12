@@ -242,11 +242,15 @@ native_agent(){
     useradd -r -U -s /usr/sbin/nologin -d /var/lib/sg-agent sg-agent
   fi
   [[ $(id -u sg-agent) != 0 && $(id -gn sg-agent) == sg-agent ]] || return 1
+  if [[ -d /opt/singboxgather ]] && ! runuser -u sg-agent -- test -x /opt/singboxgather;then
+    echo 'sg-agent 无法进入 /opt/singboxgather，请先检查目录权限'; return 1
+  fi
   if [[ $mode == 1 ]]; then
     token=$(curl -fsS --max-time 20 --data "$ticket" "$panel/install") || { echo '无法兑换凭证，请检查域名或重新生成';return 1; }
     [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]] || return 1
     migrate_host
   fi
+  if [[ ! -d /opt/singboxgather ]]; then install -d -m755 /opt/singboxgather; fi
   install -d -m755 "$home" "$home/bin"
   install -m755 "$stage/sing-box" "$stage/sg-agent" "$home/bin/"
   install -d -m700 -o sg-agent -g sg-agent /var/lib/sg-agent
@@ -292,7 +296,10 @@ UNIT
       if [[ -f $legacy/$file ]];then install -o sg-agent -g sg-agent -m600 "$legacy/$file" "/var/lib/sg-agent/$file";fi
     done
     docker update --restart=no sg-agent >/dev/null
-    docker stop sg-agent
+    if ! docker stop sg-agent;then
+      docker update --restart="$original" sg-agent >/dev/null
+      return 1
+    fi
   fi
   if systemctl enable --now "$service" && wait_native; then
     if [[ $mode == 1 ]]; then finish_migration;fi
