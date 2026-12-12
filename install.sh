@@ -2,9 +2,17 @@
 set -euo pipefail
 umask 077
 [[ $EUID == 0 ]] || { echo '请使用 root'; exit 1; }
+if [[ ${1:-} == --enroll ]]; then
+  role=2
+  op=1
+  SG_IMAGE=ghcr.io/elanvoxx/singboxgather:latest
+else
 exec </dev/tty
 echo 'SingboxGather | 1 面板   2 Agent'
-read -rp '选择服务: ' role
+read -rp '选择服务 [1，0 退出]: ' role
+role=${role:-1}
+[[ $role != 0 ]] || exit 0
+fi
 case $role in
   1) service=panel;; 2) service=agent;; *) exit 1;;
 esac
@@ -12,8 +20,13 @@ name=sg-$service
 dir=/opt/singboxgather/$service
 image=singboxgather:local
 src=$(cd -- "$(dirname -- "$0")" && pwd)
+if [[ ${1:-} != --enroll ]]; then
 echo '1 完整安装   2 更新   3 完整卸载   4 重置管理密码'
-read -rp '选择操作: ' op
+read -rp '选择操作 [1，0 返回]: ' op
+op=${op:-1}
+if [[ $op == 0 ]]; then exec bash "$0"; fi
+fi
+if [[ -z ${SG_IMAGE:-} && ! -f $src/Dockerfile ]]; then SG_IMAGE=ghcr.io/elanvoxx/singboxgather:latest; fi
 build(){
   if ! command -v docker >/dev/null; then
     apt-get update
@@ -28,9 +41,14 @@ build(){
   fi
 }
 password(){
-  read -rsp '新管理密码 (至少 12 位): ' pass; echo
+  read -rsp '新管理密码 (至少 12 位，回车随机生成): ' pass; echo
+  if [[ -z $pass ]]; then
+    pass=$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')
+    generated=$pass
+  else
   read -rsp '重复密码: ' check; echo
   [[ $pass == "$check" ]] || { echo '密码不一致'; exit 1; }
+  fi
   printf '%s\n' "$pass" | docker run --rm -i -v "$dir:/app/data" "$1" python panel.py password
 }
 launch(){
@@ -51,8 +69,10 @@ case $op in
       echo "PORT=$port" > "$dir/settings"
       echo "面板: http://127.0.0.1:$port"
     else
+      if [[ ${1:-} != --enroll ]]; then
       read -rp '面板 HTTPS 地址: ' panel
       read -rsp 'Agent 令牌: ' token; echo
+      fi
       [[ $panel == https://* && $token =~ ^[A-Za-z0-9_-]{43}$ ]] || exit 1
       printf 'PANEL=%s\nTOKEN=%s\n' "$panel" "$token" > "$dir/settings"
     fi
@@ -83,5 +103,6 @@ case $op in
     docker restart "$name";;
   *) exit 1;;
 esac
+if [[ -n ${generated:-} ]]; then printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"; fi
 echo '完成'
 

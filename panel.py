@@ -1,3 +1,5 @@
+import re
+from urllib.parse import urlsplit
 import json, os, secrets, sys, threading, time, hashlib
 from pathlib import Path
 from flask import Flask, request, session, render_template, abort, redirect
@@ -15,6 +17,43 @@ root.mkdir(exist_ok=True)
 store = root / "nodes.json"
 lock = threading.Lock()
 status = {}
+tickets = {}
+
+
+def endpoint(value):
+    value = value.strip().rstrip("/")
+    if (
+        not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", value)
+        or urlsplit(value).port == 0
+    ):
+        raise ValueError("请输入 Agent 可访问的 HTTPS 域名，可带端口，不含路径")
+    return value
+
+
+@app.post("/install")
+def install():
+    code = digest(request.form.get("code", ""))
+    with lock:
+        nodes = read()
+        for id, (hashed, expiry) in list(tickets.items()):
+            if expiry <= time.time() or id not in nodes:
+                tickets.pop(id)
+            elif secrets.compare_digest(code, hashed):
+                address = endpoint(nodes[id]["panel"])
+                token = secrets.token_urlsafe(32)
+                script = (
+                    Path(__file__).with_name("install.sh").read_text(encoding="utf8")
+                )
+                nodes[id]["hash"] = digest(token)
+                save(store, nodes)
+                tickets.pop(id)
+                status.pop(id, None)
+                return (
+                    f"set -- --enroll\npanel='{address}'\ntoken='{token}'\n" + script,
+                    200,
+                    {"Content-Type": "text/plain; charset=utf-8"},
+                )
+    abort(403)
 
 
 def save(path, data):
@@ -63,15 +102,24 @@ def change(nodes, f):
         id = f["id"]
         if any(n.get("agent") == id or n.get("target") == id for n in nodes.values()):
             raise ValueError("请先删除引用它的线路")
+        tickets.pop(id, None)
+        status.pop(id, None)
         del nodes[id]
         return
+    if op in ("agent", "reissue"):
+        address = endpoint(f["panel"])
+        if op == "reissue":
+            id = f["id"]
+            if nodes[id]["role"] != "agent":
+                raise ValueError("请选择服务器")
+            nodes[id]["panel"] = address
+            return id
     name = f["name"].strip()
     if not 0 < len(name) <= 60 or any(n["name"] == name for n in nodes.values()):
         raise ValueError("名称为空、过长或重复")
     if op == "agent":
-        key = secrets.token_urlsafe(32)
-        nodes[id] = dict(name=name, role="agent", hash=digest(key))
-        return key
+        nodes[id] = dict(name=name, role="agent", panel=address)
+        return id
     if op == "url":
         nodes[id] = dict(name=name, role="exit", outbound=external(f["url"]))
         return
@@ -117,13 +165,23 @@ def index():
         return redirect("/")
     with lock:
         nodes = read()
-        key = error = None
+        page = request.args.get("page", "overview")
+        if page not in ("overview", "servers", "nodes"):
+            abort(404)
+        command = error = None
         if request.method == "POST":
             try:
                 key = change(nodes, f)
                 save(store, nodes)
                 if not key:
-                    return redirect("/")
+                    return redirect("/?page=" + page)
+                code = secrets.token_urlsafe(32)
+                tickets[key] = (digest(code), time.time() + 600)
+                url = nodes[key]["panel"]
+                command = (
+                    "(set -e; umask 077; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; "
+                    f"curl -fsS --data 'code={code}' '{url}/install' -o \"$f\"; bash \"$f\")"
+                )
             except (ValueError, KeyError, UnicodeError) as e:
                 error = (
                     str(e)
@@ -144,7 +202,18 @@ def index():
                     )
                 )
         return render_template(
-            "index.html", nodes=nodes, states=states, key=key, error=error
+            "index.html",
+            nodes=nodes,
+            states=states,
+            command=command,
+            error=error,
+            page=page,
+            default_url=next(
+                (n["panel"] for n in reversed(nodes.values()) if "panel" in n), ""
+            ),
+            seen={
+                id: int(time.time() - status[id][0]) for id in states if id in status
+            },
         )
 
 

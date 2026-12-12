@@ -1,5 +1,6 @@
 *
 !requirements.txt
+!install.sh
 !core.py
 !agent.py
 !panel.py

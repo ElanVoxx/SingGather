@@ -98,14 +98,21 @@ class Cases(unittest.TestCase):
             self.assertEqual(
                 c.post("/", data=dict(op="agent", name="demo")).status_code, 403
             )
-            with patch("panel.secrets.token_urlsafe", return_value="token"):
-                self.assertEqual(
-                    c.post(
-                        "/", data=dict(op="agent", name="demo", csrf=csrf)
-                    ).status_code,
-                    200,
-                )
+            form = dict(
+                op="agent", name="demo", csrf=csrf, panel="https://sync.example.org"
+            )
+            r = c.post("/?page=servers", data=form)
+            import re
+
+            code = re.search(r"code=([a-zA-Z0-9_-]{43})", r.text)[1]
             self.assertEqual(c.post("/sync").status_code, 403)
+            self.assertEqual(c.post("/install", data={"code": "bad"}).status_code, 403)
+            script = c.post("/install", data={"code": code})
+            self.assertEqual(script.status_code, 200)
+            self.assertIn("set -- --enroll", script.text)
+            token = re.search(r"token='([^']+)'", script.text)[1]
+            self.assertNotIn(token, r.text)
+            self.assertEqual(c.post("/install", data={"code": code}).status_code, 403)
             a = next(iter(panel.read()))
             self.assertEqual(
                 c.post(
@@ -113,5 +120,21 @@ class Cases(unittest.TestCase):
                 ).status_code,
                 200,
             )
-            r = c.post("/sync", headers={"Authorization": "token"})
+            r = c.post("/sync", headers={"Authorization": token})
             self.assertEqual(len(r.json["config"]["inbounds"]), 1)
+
+            for page in ("overview", "nodes", "servers"):
+                self.assertEqual(c.get("/?page=" + page).status_code, 200)
+            form.update(op="reissue", id=a)
+            r = c.post("/?page=servers", data=form)
+            code = re.search(r"code=([a-zA-Z0-9_-]{43})", r.text)[1]
+            with patch("panel.time.time", return_value=9999999999):
+                self.assertEqual(
+                    c.post("/install", data={"code": code}).status_code, 403
+                )
+            self.assertEqual(
+                c.post("/sync", headers={"Authorization": token}).status_code, 200
+            )
+            for bad in ("http://x", "https://x/abc", "https://x';echo test"):
+                with self.assertRaises(ValueError):
+                    panel.endpoint(bad)
