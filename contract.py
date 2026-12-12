@@ -1,33 +1,35 @@
 """Agent-side wire contract. Only the panel's sing-box subset is accepted."""
 
-import json, hashlib
+import hashlib
+import json
 
 
 def check(value, schema):
     if isinstance(schema, dict):
-        if type(value) != dict or value.keys() != schema.keys():
+        if type(value) is not dict or value.keys() != schema.keys():
             raise ValueError("不支持的配置字段")
         for k, v in value.items():
             check(v, schema[k])
     elif isinstance(schema, list):
-        if type(value) != list:
+        if type(value) is not list:
             raise ValueError("需要列表")
         for item in value:
             check(item, schema[0])
     elif isinstance(schema, type):
-        if type(value) != schema:
+        if type(value) is not schema:
             raise ValueError("配置类型错误")
-    elif value != schema or type(value) != type(schema):
+    elif value != schema or type(value) is not type(schema):
         raise ValueError("不支持的配置值")
 
 
 def validate_config(c):
-    if type(c) != dict or set(c) != {"dns", "inbounds", "outbounds", "route"}:
+    if type(c) is not dict or set(c) != {"dns", "inbounds", "outbounds", "route"}:
         raise ValueError("配置结构不支持")
     check(c["dns"], {"servers": [{"type": "local", "tag": "system"}]})
     for inbound, items in [(True, c["inbounds"]), (False, c["outbounds"])]:
+        check(items, [dict])
         for item in items:
-            kind = item["type"]
+            kind = item.get("type")
             shape = dict(tag=str, type=kind)
             if kind == "direct" and not inbound:
                 check(item, dict(tag="direct", type="direct"))
@@ -74,13 +76,13 @@ def validate_config(c):
         check(rule, shape)
 
 
+def revision(config):
+    """Same canonical digest on panel, Agent, and disk recovery."""
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
 def validate_response(result):
     check(result, dict(config=dict, paused=bool, generation=int, rev=str))
     validate_config(result["config"])
-    if (
-        result["rev"]
-        != hashlib.sha256(
-            json.dumps(result["config"], sort_keys=True).encode()
-        ).hexdigest()
-    ):
+    if result["rev"] != revision(result["config"]):
         raise ValueError("配置版本不匹配")

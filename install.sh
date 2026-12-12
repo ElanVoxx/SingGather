@@ -5,8 +5,12 @@ generated=
 # Use the official stable image as a binary source, not a second daemon.
 core_args=()
 prepare_core(){
-  local source=ghcr.io/sagernet/sing-box:${1:-v1.14.9} cid tmp version
-  docker pull "$source"
+  local source=$image cid tmp version
+  # Fresh installs use the tested core already bundled in the app image.
+  if [[ -n ${1:-} ]]; then
+    source="ghcr.io/sagernet/sing-box:$1"
+    docker pull "$source"
+  fi
   cid=$(docker create "$source" version)
   tmp=$(mktemp "$dir/.sb.XXXXXX")
   if ! docker cp "$cid:/usr/local/bin/sing-box" "$tmp"; then
@@ -15,7 +19,7 @@ prepare_core(){
   docker rm "$cid" >/dev/null
   chmod 755 "$tmp"
   version=$(docker run --rm -v "$tmp:/usr/local/bin/sing-box:ro" "$image" sing-box version | awk 'NR==1{print $3}')
-  [[ v$version == "${source##*:}" ]] || { echo '核心版本不匹配'; return 1; }
+  [[ -z ${1:-} || v$version == "$1" ]] || { echo '核心版本不匹配'; return 1; }
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '未取得官方稳定版本'; return 1; }
   mv -f -- "$tmp" "$dir/sing-box-$version"
   core_args=(-v "$dir/sing-box-$version:/usr/local/bin/sing-box:ro")
@@ -54,7 +58,6 @@ if [[ ${1:-} == --verify-core ]]; then
   name=$(docker create "$image")
   keep_core
   docker rm "$name" >/dev/null
-  prepare_core
   docker run --rm "${core_args[@]}" "$image" python -m unittest test_app.Cases.test_local_apply test_app.Cases.test_routes
   exit 0
 fi
@@ -70,11 +73,11 @@ if [[ ${1:-} == --enroll ]]; then
   [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]] || { echo '面板返回非令牌数据，已拒绝'; exit 1; }
   SG_IMAGE=ghcr.io/elanvoxx/singboxgather:latest
 else
-exec </dev/tty
-echo 'SingboxGather | 1 面板   2 Agent'
-read -rp '选择服务 [1，0 退出]: ' role
-role=${role:-1}
-[[ $role != 0 ]] || exit 0
+  exec </dev/tty
+  echo 'SingboxGather | 1 面板   2 Agent'
+  read -rp '选择服务 [1，0 退出]: ' role
+  role=${role:-1}
+  [[ $role != 0 ]] || exit 0
 fi
 case $role in
   1) service=panel;; 2) service=agent;; *) exit 1;;
@@ -84,14 +87,14 @@ dir=/opt/singboxgather/$service
 image=singboxgather:local
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ ${1:-} != --enroll ]]; then
-if [[ $role == 1 ]]; then
-  echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 仅更新 sing-box'
-else
-  echo '1 完整安装   2 更新 Agent   3 完整卸载   5 仅更新 sing-box'
-fi
-read -rp '选择操作 [1，0 返回]: ' op
-op=${op:-1}
-if [[ $op == 0 ]]; then exec bash "$0"; fi
+  if [[ $role == 1 ]]; then
+    echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 仅更新 sing-box'
+  else
+    echo '1 完整安装   2 更新 Agent   3 完整卸载   5 仅更新 sing-box'
+  fi
+  read -rp '选择操作 [1，0 返回]: ' op
+  op=${op:-1}
+  if [[ $op == 0 ]]; then exec bash "$0"; fi
 fi
 if [[ -z ${SG_IMAGE:-} && ! -f $src/Dockerfile ]]; then SG_IMAGE=ghcr.io/elanvoxx/singboxgather:latest; fi
 build(){
@@ -168,8 +171,8 @@ password(){
     pass=$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')
     generated=$pass
   else
-  read -rsp '重复密码: ' check; echo
-  [[ $pass == "$check" ]] || { echo '密码不一致'; exit 1; }
+    read -rsp '重复密码: ' check; echo
+    [[ $pass == "$check" ]] || { echo '密码不一致'; exit 1; }
   fi
   printf '%s\n' "$pass" | docker run --rm -i -v "$dir:/app/data" "$1" python panel.py password
 }
@@ -177,7 +180,9 @@ launch(){
   docker run -d --name "$1" --restart always "${core_args[@]}" --network host --security-opt no-new-privileges --cap-drop ALL --cap-add NET_BIND_SERVICE --env-file "$dir/settings" -v "$dir:/app/data" "$image" python "$service.py" || return 1
   sleep 3
   [[ $(docker inspect -f '{{.State.Running}}:{{.RestartCount}}' "$1") == true:0 ]] || return 1
-  if [[ $service == agent ]]; then
+  if [[ $service == panel ]]; then
+    docker exec "$1" python -c 'import os,urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:"+os.environ["PORT"]+"/healthz",timeout=5).close()' || return 1
+  else
     echo '正在等待面板确认首次同步…'
     for ((i=0; i<20; i++)); do
       if docker exec "$1" sh -c 'test -f /tmp/sg-synced'; then
@@ -191,10 +196,37 @@ launch(){
     return 1
   fi
 }
+replace_service(){
+  local backup_name="$name-old" candidate="$name-next" old_id
+  old_id=$(docker inspect -f '{{.Id}}' "$name")
+  if docker container inspect "$backup_name" >/dev/null 2>&1 || docker container inspect "$candidate" >/dev/null 2>&1; then
+    echo "已有未完成的更新，请先检查 $backup_name 和 $candidate，原服务未停止。" >&2
+    return 1
+  fi
+  # Reserve the backup name before stopping the working container.
+  docker rename "$old_id" "$backup_name"
+  if ! docker stop "$old_id"; then
+    docker rename "$old_id" "$name"
+    return 1
+  fi
+  if launch "$candidate" && docker rename "$candidate" "$name"; then
+    docker rm "$old_id"
+    return 0
+  fi
+  echo '新容器未就绪，正在恢复旧容器' >&2
+  docker rm -f "$candidate" >/dev/null 2>&1 || true
+  docker rename "$old_id" "$name"
+  docker start "$old_id"
+  return 1
+}
+
 case $op in
   1)
     [[ ! -f $dir/settings ]] || { echo '已安装，请使用更新'; exit 1; }
     build
+    if docker container inspect "$name" >/dev/null 2>&1; then
+      echo "同名容器 $name 已存在，未修改现有服务。"; exit 1
+    fi
     install -d -m700 "$dir"
     prepare_core
     if [[ $role == 1 ]]; then
@@ -206,8 +238,8 @@ case $op in
       echo "面板: http://127.0.0.1:$port"
     else
       if [[ ${1:-} != --enroll ]]; then
-      read -rp '面板 HTTPS 地址: ' panel
-      read -rsp 'Agent 令牌: ' token; echo
+        read -rp '面板 HTTPS 地址: ' panel
+        read -rsp 'Agent 令牌: ' token; echo
       fi
       [[ $panel == https://* && $token =~ ^[A-Za-z0-9_-]{43}$ ]] || exit 1
     fi
@@ -245,14 +277,7 @@ case $op in
       build
       keep_core
     fi
-    docker stop "$name"
-    docker rename "$name" "$name-old"
-    if launch "$name"; then docker rm "$name-old"; else
-      docker rm -f "$name" || true
-      docker rename "$name-old" "$name"
-      docker start "$name"
-      exit 1
-    fi;;
+    replace_service;;
   3)
     read -rp "永久删除 $name 容器和 $dir 数据？输入 DELETE: " yes
     [[ $yes == DELETE ]] || exit 1

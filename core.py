@@ -1,15 +1,20 @@
-from copy import deepcopy
 import base64
 import hmac
+import re
 import secrets
 import uuid
-import re
+from copy import deepcopy
 from ipaddress import ip_address
-from urllib.parse import unquote, urlsplit, quote, urlencode
+from urllib.parse import quote, unquote, urlencode, urlsplit
+
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 AES = "2022-blake3-aes-256-gcm"
 METHODS = {AES: 32, "2022-blake3-aes-128-gcm": 16, "2022-blake3-chacha20-poly1305": 32}
+
+
+def encode_key(raw):
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
 def decode(s):
@@ -131,7 +136,6 @@ def build(form, previous=None):
             i["tls"]["reality"]["handshake"]["server"] = host
             return i, o
         key = X25519PrivateKey.generate()
-        enc = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
         sid = secrets.token_hex(8)
         user = dict(uuid=str(uuid.uuid4()), flow="xtls-rprx-vision")
         tls = dict(enabled=True, server_name=host)
@@ -142,7 +146,7 @@ def build(form, previous=None):
                 reality=dict(
                     enabled=True,
                     handshake=dict(server=host, server_port=443),
-                    private_key=enc(key.private_bytes_raw()),
+                    private_key=encode_key(key.private_bytes_raw()),
                     short_id=[sid],
                 ),
             ),
@@ -154,7 +158,7 @@ def build(form, previous=None):
                 utls=dict(enabled=True, fingerprint="chrome"),
                 reality=dict(
                     enabled=True,
-                    public_key=enc(key.public_key().public_bytes_raw()),
+                    public_key=encode_key(key.public_key().public_bytes_raw()),
                     short_id=sid,
                 ),
             ),
@@ -201,9 +205,8 @@ def edit_credentials(inbound, outbound, form):
             if rotate
             else X25519PrivateKey.from_private_bytes(key(form["private_key"], 32))
         )
-        enc = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
-        ir["private_key"] = enc(private.private_bytes_raw())
-        out["public_key"] = enc(private.public_key().public_bytes_raw())
+        ir["private_key"] = encode_key(private.private_bytes_raw())
+        out["public_key"] = encode_key(private.public_key().public_bytes_raw())
 
 
 def exit_key(tag, inbound):

@@ -1,12 +1,29 @@
 """Local Linux dashboard samples. Never sent to or collected from remote Agents."""
 
-import os, platform, shutil, time, threading
+import os
+import platform
+import shutil
+import threading
+import time
 from collections import deque
+from functools import cache
 from pathlib import Path
 
 _history = deque(maxlen=60)
 _last = None
 _lock = threading.Lock()
+
+
+@cache
+def cpu_model():
+    try:
+        with Path("/proc/cpuinfo").open(errors="replace") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    return line.partition(":")[2].strip()
+    except OSError:
+        pass
+    return platform.processor() or platform.machine()
 
 
 def sample():
@@ -27,7 +44,7 @@ def sample():
             disk=disk.total,
             used=disk.used,
             uptime=None,
-            model=platform.processor() or platform.machine(),
+            model=cpu_model(),
             load=None,
         )
         try:
@@ -46,15 +63,6 @@ def sample():
             )
             result["uptime"] = int(float(Path("/proc/uptime").read_text().split()[0]))
             result["load"] = Path("/proc/loadavg").read_text().split()[:3]
-            info = Path("/proc/cpuinfo").read_text(errors="replace")
-            result["model"] = next(
-                (
-                    l.split(":", 1)[1].strip()
-                    for l in info.splitlines()
-                    if l.startswith("model name")
-                ),
-                result["model"],
-            )
             stat = list(
                 map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9])
             )

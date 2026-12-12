@@ -1,0 +1,545 @@
+const byId = id => document.getElementById(id);
+let selected = '',
+  ips = JSON.parse(byId('ipData').textContent),
+  pending;
+const lineFields = () => byId('lineForm')?.elements;
+
+function setupLine(host, editing) {
+  const form = byId('lineForm');
+  form.reset();
+  byId('keyEdit').hidden = !editing;
+  byId('keyEdit').open = false;
+  const f = lineFields();
+  f.op.value = editing ? 'edit' : 'line';
+  f.id.value = '';
+  byId('lineTitle').textContent = editing ? '编辑节点' : '新建节点';
+  byId('editHint').hidden = !editing;
+  for (const select of [f.agent, f.role])
+    for (const o of select.options) o.disabled = false;
+  if (host && host !== 'url') f.agent.value = host;
+  form.action = '/?page=nodes#' + f.agent.value;
+  return f;
+}
+
+function showBox(id, host) {
+  if (id === 'lineBox' && lineFields()) {
+    setupLine(host || selected, false);
+    updateLine(true);
+  } else if (id === 'urlBox') {
+    const form = byId('urlForm');
+    form.reset();
+    form.elements.url.required = true;
+    form.elements.url.placeholder = 'ss://、socks:// 或 socks5://';
+    form.elements.op.value = 'url';
+    form.elements.id.value = '';
+    byId('urlTitle').textContent = '导入 URL 节点';
+  }
+  byId(id).showModal()
+}
+
+function editNode(btn) {
+  const row = btn.closest('tr'),
+    {
+      host,
+      sort
+    } = row.dataset,
+    d = btn.dataset,
+    share = d;
+  if (host === 'url') {
+    showBox('urlBox');
+    byId('urlTitle').textContent = '编辑 URL 节点';
+    const f = byId('urlForm').elements;
+    f.op.value = 'edit_url';
+    f.id.value = sort;
+    f.namedItem('name').value = share.name;
+    f.url.value = '';
+    f.note.value = d.note;
+    f.url.required = false;
+    f.url.placeholder = '留空保留原链接，仅在替换时粘贴新链接';
+    return;
+  }
+  const f = setupLine(host, true);
+  f.id.value = sort;
+  f.namedItem('name').value = share.name;
+  f.note.value = d.note;
+  f.role.value = d.dual === '1' ? 'dual' : d.role;
+  f.kind.value = d.type;
+  f.method.value = d.method || '2022-blake3-aes-256-gcm';
+  f.port.value = d.port;
+  f.sni.value = d.sni;
+  for (const o of f.agent.options) o.disabled = !o.selected;
+  for (const o of f.role.options) o.disabled = (o.value === 'relay') !== (d.role === 'relay');
+  updateLine(false);
+  f.ip.value = d.ip;
+  validateIP();
+  byId('ipHint').textContent = '当前监听地址，可手动修改。';
+  if (d.role === 'exit' && d.type === 'vless') f.kind.options[0].disabled = f.kind.options[0].hidden = false;
+  byId('lineBox').showModal();
+}
+async function checkCore(btn) {
+  const box = btn.closest('[data-core]'),
+    version = box.querySelector('small').textContent;
+  const result = byId('versionResult'),
+    guide = byId('versionGuide');
+  guide.textContent = '在' + (box.dataset.core === 'local' ? '面板主机选择「1 面板」' : '这台远程 VPS 选择「2 Agent」') +
+    ' →「5 仅更新 sing-box」。';
+  result.textContent = '正在查询官方稳定版…';
+  showBox('versionBox');
+  try {
+    const r = await fetch('/api/check-core', {
+      method: 'POST',
+      body: new URLSearchParams({
+        csrf: document.querySelector('[name=csrf]').value
+      })
+    });
+    if (!r.ok) throw Error();
+    const latest = (await r.json()).version;
+    const current = version.replace(/^v/, '');
+    const cmp = current.split('.').map((v, i) => Number(v) - Number(latest.split('.')[i])).find(n => n !== 0);
+    const message = !/^\d+\.\d+\.\d+$/.test(current) ? '无法比对' : cmp < 0 ? '有可用更新' : cmp > 0 ? '当前版本较新' :
+      '已是最新稳定版';
+    result.textContent = `当前 ${version||'未知'} · 官方 ${latest} · ${message}`;
+  } catch {
+    result.textContent = '检测失败，请检查面板服务器到 GitHub 的网络或稍后重试。'
+  }
+}
+
+function renameServer(id, name) {
+  const f = byId('renameForm').elements;
+  f.id.value = id;
+  f.namedItem('name').value = name;
+  showBox('renameBox')
+}
+
+function shareNode(btn) {
+  byId('shareTitle').textContent = btn.dataset.name + ' · 节点链接';
+  const text = byId('shareText');
+  text.value = btn.dataset.url;
+  byId('shareBox').querySelector('button:not(.close)').textContent = '复制链接';
+  showBox('shareBox');
+  text.style.height = 'auto';
+  text.style.height = (text.scrollHeight + 4) + 'px';
+  text.scrollTop = 0;
+}
+
+function paintCores(states, cores) {
+  for (const el of document.querySelectorAll('[data-core]')) {
+    const id = el.dataset.core,
+      info = cores[id],
+      offline = states[id] === '离线' || !states[id];
+    const badge = el.querySelector('span'),
+      state = info?.state;
+    badge.textContent = offline ? '未知' : ({
+      running: '运行中',
+      starting: '启动中',
+      paused: '已暂停',
+      failed: '异常'
+    } [state] || '需更新 Agent');
+    badge.className = 'badge ' + (offline ? 'gray' : state === 'running' ? '' : 'warn');
+    el.querySelector('small').textContent = info?.version || '';
+    for (const b of el.querySelectorAll('form button')) {
+      b.disabled = offline || !info;
+      if (b.value !== 'restart') {
+        b.value = state === 'paused' ? 'resume' : 'pause';
+        b.textContent = state === 'paused' ? '启动' : '暂停'
+      }
+    }
+  }
+}
+paintCores(...JSON.parse(byId('coreData').textContent));
+
+function routeNode(id, host, target, source) {
+  const f = byId('routeForm').elements;
+  f.id.value = id;
+  for (const o of f.target.options) o.hidden = o.disabled = !!o.value && o.dataset.host === host;
+  f.target.value = target;
+  const fillSource = () => {
+    const opt = f.target.selectedOptions[0],
+      managed = !!opt?.dataset.host;
+    byId('sourceField').hidden = f.source.disabled = !managed;
+    f.source.value = managed ? ((f.target.value === target && source) || ips[host]?.[opt.dataset.family] || '') :
+      '';
+  };
+  f.target.onchange = fillSource;
+  fillSource();
+  byId('routeHint').textContent = [...f.target.options].some(o => o.value && !o.disabled) ? '' :
+    '请先在其他服务器上创建落地，或导入 URL。';
+  showBox('routeBox')
+}
+
+function server(id = '', url = '') {
+  const f = byId('serverForm').elements;
+  f.id.value = id;
+  f.op.value = id ? 'reissue' : 'agent';
+  f.namedItem('name').disabled = byId('serverName').hidden = !!id;
+  const current = location.protocol === 'https:' ? location.origin : '';
+  f.panel.value = url || current || f.panel.defaultValue;
+  byId('serverTitle').textContent = id ? '重新生成安装命令' : '添加服务器';
+  showBox('serverBox')
+}
+
+function fillIP() {
+  const {
+    agent,
+    role,
+    kind,
+    ip
+  } = lineFields(), land = role.value !== 'relay', ss = kind.value === 'shadowsocks';
+  const addr = ips[agent.value] || {},
+    family = land ? 'IPv4 或 IPv6' : ss ? 'IPv6' : 'IPv4';
+  ip.value = land ? (addr.ipv4 || addr.ipv6 || '') : ss ? (addr.ipv6 || '') : (addr.ipv4 || '');
+  ip.placeholder = '手动填写 ' + family;
+  byId('ipHint').textContent = (ip.value ? '已填入 Agent 上报的地址，可手动修改。' : '未获取到 ' + family + '，请检查 Agent 版本或手动填写。') + (
+    ss && !land ? ' 直连 SS2022 仅支持 IPv6。' : '');
+  validateIP();
+}
+
+function validateIP() {
+  const {
+    ip,
+    role,
+    kind
+  } = lineFields();
+  ip.setCustomValidity(role.value === 'relay' && kind.value === 'shadowsocks' && ip.value && !ip.value.includes(
+    ':') ? 'SS2022 直连仅支持 IPv6' : '')
+}
+
+function updateLine(reset) {
+  const {
+    role,
+    kind,
+    sni,
+    method
+  } = lineFields(), land = role.value !== 'relay';
+  byId('dualHint').hidden = !land;
+  kind.options[0].disabled = kind.options[0].hidden = land;
+  if (reset) {
+    kind.value = land ? 'shadowsocks' : 'vless';
+    method.selectedIndex = land ? 0 : 1
+  }
+  const reality = kind.value === 'vless';
+  byId('ssFields').hidden = byId('ssFields').disabled = reality;
+  byId('realityFields').hidden = byId('realityFields').disabled = !reality;
+  byId('methodField').hidden = method.disabled = reality;
+  byId('sniField').hidden = sni.disabled = !reality;
+  sni.required = reality;
+  fillIP();
+}
+document.addEventListener('change', e => {
+  if (e.target.name === 'role' && lineFields()?.op.value === 'edit') {
+    byId('dualHint').hidden = false;
+    return
+  }
+  const field = e.target;
+  if (!field.form || field.form.id !== 'lineForm') return;
+  if (field.name === 'agent') field.form.action = '/?page=nodes#' + field.value;
+  if (['agent', 'kind', 'role'].includes(field.name)) updateLine(field.name === 'role');
+});
+document.addEventListener('input', e => {
+  if (e.target.name === 'ip') validateIP()
+});
+
+function filterRows(el) {
+  const section = el.closest('section'),
+    rows = section.querySelectorAll('tbody tr');
+  if (!rows.length) return;
+  const query = el.value.trim().toLowerCase();
+  let count = 0;
+  for (const row of rows) {
+    const text = [...row.cells].slice(0, -1).map(c => c.textContent).join(' ').toLowerCase();
+    row.hidden = !!(selected && row.dataset.host !== selected) || !text.includes(query);
+    if (!row.hidden) count++;
+  }
+  section.querySelector('h2 small').textContent = count + ' 条';
+  const empty = section.querySelector('p.empty');
+  empty.hidden = count > 0;
+  empty.textContent = query || !selected ? '没有符合条件的记录' : emptyHint();
+}
+
+function emptyHint() {
+  return selected === 'url' ? '暂无 URL 节点，导入 SS2022 或 SOCKS5 链接作为出口。' : '这台服务器还没有节点。'
+}
+
+function selectTab(host) {
+  const buttons = [...document.querySelectorAll('.tabs button')];
+  selected = buttons.some(b => b.dataset.filter === host) ? host : buttons.length ? 'url' : '';
+  if (buttons.length) {
+    const url = selected === 'url';
+    byId('addUrl').hidden = !url;
+    byId('addNode').hidden = url;
+    const empty = document.querySelector('[data-empty=nodes]');
+    if (empty) empty.textContent = emptyHint();
+  }
+  for (const b of buttons) b.classList.toggle('active', b.dataset.filter === selected);
+  const search = document.querySelector('main .search');
+  if (search) filterRows(search)
+}
+async function navigateTo(url, push = true) {
+  pending?.abort();
+  pending = new AbortController();
+  try {
+    const r = await fetch(url, {
+      signal: pending.signal,
+      cache: 'no-store'
+    });
+    if (!r.ok) throw Error();
+    const doc = new DOMParser().parseFromString(await r.text(), 'text/html'),
+      main = doc.querySelector('main');
+    if (!main) {
+      location.assign('/');
+      return
+    }
+    document.querySelector('main').replaceWith(main);
+    paintCores(...JSON.parse(byId('coreData').textContent));
+    initHardware();
+    ips = JSON.parse(byId('ipData').textContent);
+    for (const a of document.querySelectorAll('aside a')) a.classList.toggle('active', doc.querySelector(
+      'aside a.active').getAttribute('href') === a.getAttribute('href'));
+    if (push) history.pushState({}, '', url);
+    selectTab(location.hash.slice(1));
+    window.scrollTo(0, 0);
+  } catch (err) {
+    if (err.name !== 'AbortError') byId('navMessage').textContent = '加载失败，请重试'
+  }
+}
+document.addEventListener('click', e => {
+  if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  if (e.target.closest('.grip')) return;
+  const tab = e.target.closest('.tabs button');
+  if (tab) {
+    selectTab(tab.dataset.filter);
+    history.replaceState({}, '', location.pathname + location.search + (selected ? '#' + selected : ''));
+    return
+  }
+  const link = e.target.closest('a[href^="/?page="]');
+  if (!link) return;
+  e.preventDefault();
+  navigateTo(link.getAttribute('href'))
+});
+window.addEventListener('popstate', () => navigateTo(location.href, false));
+selectTab(location.hash.slice(1));
+let drag = null,
+  saving = false,
+  noticeTimer;
+
+function notice(text) {
+  const el = byId('sortNotice');
+  el.hidden = false;
+  el.textContent = text;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => el.hidden = true, 2300)
+}
+document.addEventListener('pointerdown', e => {
+  const handle = e.target.closest('.grip');
+  if (!handle || saving || drag || e.button !== 0) return;
+  e.preventDefault();
+  handle.setPointerCapture(e.pointerId);
+  const item = handle.closest('[data-sort]'),
+    parent = item.parentElement;
+  drag = {
+    item,
+    parent,
+    pointer: e.pointerId,
+    group: item.dataset.group || 'servers'
+  };
+  item.classList.add('moving');
+});
+document.addEventListener('pointermove', e => {
+  if (!drag || drag.pointer !== e.pointerId) return;
+  const {
+    parent,
+    item
+  } = drag, horizontal = parent.matches('.tabs');
+  const scroller = horizontal ? parent : document.scrollingElement,
+    box = parent.getBoundingClientRect();
+  if (horizontal) {
+    if (e.clientX < box.left + 20) scroller.scrollLeft -= 14;
+    else if (e.clientX > box.right - 20) scroller.scrollLeft += 14
+  } else if (e.clientY < 40) scroller.scrollTop -= 16;
+  else if (e.clientY > innerHeight - 40) scroller.scrollTop += 16;
+  const over = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-sort]');
+  drag.over?.classList.remove('dropBefore', 'dropAfter');
+  drag.over = null;
+  if (!over || over === item || over.parentElement !== parent) return;
+  drag.over = over;
+  drag.after = !!(item.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING);
+  over.classList.add(drag.after ? 'dropAfter' : 'dropBefore');
+});
+async function finishDrag(e) {
+  if (!drag || drag.pointer !== e.pointerId) return;
+  const {
+    item,
+    parent,
+    over,
+    group
+  } = drag;
+  drag = null;
+  item.classList.remove('moving');
+  over?.classList.remove('dropAfter', 'dropBefore');
+  if (!over || e.type !== 'pointerup' || !parent.isConnected) return;
+  const all = [...parent.children],
+    visible = all.filter(el => el.dataset.sort && !el.hidden);
+  const dest = visible.indexOf(over);
+  if (dest < 0 || !visible.includes(item)) return;
+  visible.splice(visible.indexOf(item), 1);
+  visible.splice(dest, 0, item);
+  const form = new URLSearchParams({
+    group,
+    csrf: document.querySelector('[name=csrf]').value
+  });
+  for (const el of visible) form.append('id', el.dataset.sort);
+  let i = 0;
+  for (const el of all) parent.append(el.dataset.sort && !el.hidden ? visible[i++] : el);
+  saving = true;
+  try {
+    const r = await fetch('/api/order', {
+      method: 'POST',
+      body: form
+    });
+    if (!r.ok) throw Error();
+    if (parent.matches('.tabs')) {
+      const select = lineFields()?.agent;
+      if (select)
+        for (const el of visible) select.append(select.querySelector(`option[value="${el.dataset.sort}"]`));
+    }
+    if (group === 'nodes') {
+      const select = byId('routeForm').elements.target;
+      const opts = new Map([...select.options].map(o => [o.value, o]));
+      for (const row of parent.children)
+        if (opts.has(row.dataset.sort)) select.append(opts.get(row.dataset.sort));
+    }
+    notice('排序已保存');
+  } catch {
+    parent.append(...all);
+    notice('保存失败，已恢复原排序，请刷新后重试')
+  } finally {
+    saving = false
+  }
+}
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) document.addEventListener(type,
+  finishDrag);
+async function copyText(btn, id) {
+  const el = byId(id);
+  el.select();
+  try {
+    await navigator.clipboard.writeText(el.value);
+    btn.textContent = '已复制'
+  } catch {
+    btn.textContent = '已选中，请手动复制'
+  }
+}
+async function refreshStatus() {
+  const label = byId('refreshState');
+  if (document.hidden) return;
+  try {
+    const r = await fetch('/api/status', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4500)
+    });
+    if (r.status === 403) {
+      if (label) label.textContent = '登录已过期，请重新登录';
+      return
+    }
+    if (!r.ok) throw Error();
+    const {
+      states,
+      seen,
+      addresses,
+      cores
+    } = await r.json();
+    if (label !== byId('refreshState')) return;
+    ips = addresses;
+    paintCores(states, cores);
+    if (!label) return;
+    for (const el of document.querySelectorAll('[data-state]')) {
+      const state = states[el.dataset.state] || '已移除';
+      el.textContent = '● ' + state;
+      el.className = 'badge ' + (state === '已同步' ? '' : state === '离线' ? 'gray' : 'warn');
+    }
+    for (const el of document.querySelectorAll('[data-seen]')) {
+      const age = seen[el.dataset.seen];
+      el.textContent = age === undefined ? '暂无心跳' : age + ' 秒前';
+    }
+    const card = byId('card-pulse'),
+      all = Object.values(states),
+      off = all.filter(s => s === '离线').length;
+    if (card) {
+      card.querySelector('b').textContent = all.length - off;
+      card.querySelector('small').textContent = off + ' 台离线';
+      byId('card-servers').querySelector('b').textContent = all.length
+    }
+    label.textContent = '心跳更新于 ' + new Date().toLocaleTimeString() + ' · 每 5 秒刷新';
+  } catch {
+    if (label) label.textContent = '心跳刷新失败，当前显示上次状态'
+  }
+}
+
+function bytes(n) {
+  if (n == null) return '—';
+  let i = 0;
+  while (n >= 1024 && i < 4) {
+    n /= 1024;
+    i++
+  }
+  return `${n.toFixed(i?1:0)} ${['B','KiB','MiB','GiB','TiB'][i]}`
+}
+
+function drawHardware(m) {
+  if (!byId('metrics')) return;
+  const text = (id, value) => byId(id).textContent = value ?? '—';
+  for (const k of ['model', 'arch', 'cores', 'system', 'load']) text('host-' + k, k === 'load' ? m.load?.join(
+    ' / ') : m[k]);
+
+  function meter(key, pct, caption) {
+    text(key + 'Pct', pct == null ? '—' : pct.toFixed(1) + '%');
+    byId(key + 'Bar').style.width = (pct || 0) + '%';
+    text(key + 'Caption', caption)
+  }
+  meter('cpu', m.cpu, `${m.cores||'—'} 个逻辑核心`);
+  for (const [key, used, total] of [
+      ['memory', m.memory, m.ram],
+      ['disk', m.used, m.disk],
+      ['swap', m.swap_used, m.swap]
+    ]) {
+    meter(key, total ? 100 * used / total : null, total ? bytes(used) + ' / ' + bytes(total) : total === 0 ?
+      '未启用' : '暂无数据');
+  }
+  if (m.uptime != null) text('uptime',
+    `已运行 ${Math.floor(m.uptime/86400)} 天 ${Math.floor(m.uptime/3600)%24} 小时 ${Math.floor(m.uptime/60)%60} 分钟`);
+  const max = Math.max(1, ...m.history.flat());
+  if (m.history.length) {
+    text('peak', bytes(max) + '/s');
+    text('plotHint', `已采样 ${m.history.length} 次`)
+  }
+  for (const [i, k] of ['rx', 'tx'].entries()) {
+    text(k + 'Rate', m[k] == null ? '—' : bytes(m[k]) + '/s');
+    byId(k + 'Line').setAttribute('points', m.history.map((pt, j) =>
+      `${590-10*(m.history.length-j-1)},${136-132*pt[i]/max}`).join(' '))
+  }
+}
+
+function initHardware() {
+  if (byId('metrics')) drawHardware(JSON.parse(byId('metrics').textContent))
+}
+initHardware();
+async function refreshHardware() {
+  if (!byId('metrics') || document.hidden) return;
+  try {
+    const r = await fetch('/api/hardware', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4500)
+    });
+    if (r.ok) drawHardware(await r.json())
+  } catch {}
+}
+
+
+
+function refreshView() {
+  refreshStatus();
+  refreshHardware()
+}
+setInterval(refreshView, 5000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshView()
+});

@@ -9,5 +9,7 @@
 !templates/
 !templates/index.html
 !templates/monitor.html
-!templates/monitor.js
-!templates/theme.css
+!templates/dialogs.html
+!static/
+!static/app.css
+!static/app.js

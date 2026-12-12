@@ -1,0 +1,101 @@
+{% if page=='servers' %}
+<dialog id=versionBox>{{close()}}
+<h2>sing-box · 手动检测</h2><p id=versionResult class=notice></p><p id=versionGuide></p><small>检测不会安装或重启服务。请使用最新版安装脚本，更新时该机服务会短暂中断。</small>
+</dialog>
+{% endif %}
+{% if page=='nodes' %}
+<dialog id=shareBox>{{close()}}
+<h2 id=shareTitle></h2><p class=muted>Sub-Store 单节点 URL · 含连接凭证，请勿公开</p>
+<textarea readonly wrap=soft spellcheck=false id=shareText></textarea>
+<button onclick="copyText(this,'shareText')">复制链接</button>
+</dialog>
+{% endif %}
+{% if page=='servers' %}
+<dialog id=renameBox>{{close()}}
+<h2>修改服务器名称</h2>
+<form method=post id=renameForm>{{action('rename')}}
+<input type=hidden name=id>{{name()}}
+<button>保存名称</button>
+</form>
+</dialog>
+{% endif %}
+{% if page=='nodes' %}
+<dialog id=routeBox>{{close()}}
+<h2>设置出口</h2><p class=muted>由 sing-box 将此入站路由到所选出口，不做端口转发。选择本机直出可解除中转。</p>
+<form method=post id=routeForm>{{action('route')}}
+<input type=hidden name=id>
+<select name=target>
+<option value="">本机直出（不经其他出口）</option>{% for id,n in nodes.items() if n.role=='exit' %}
+<option value="{{id}}" data-host="{{n.agent|default('')}}" data-family="{{'ipv6' if ':' in n.outbound.server else 'ipv4'}}">{{n.name}} · {{nodes[n.agent].name if n.agent else 'URL'}} · {{'落地（可直连）' if n.dual else '落地'}}</option>{% endfor %}</select>
+<label hidden id=sourceField>入口 VPS 实际出口 IP
+<input name=source placeholder="默认使用 Agent 上报地址，可手填"><small>自建落地仅允许来自绑定入口 IP 的连接。多 IP 或 NAT 主机请填写落地看到的源 IP。绑定期间不允许直连。</small></label><small id=routeHint></small>
+<button>保存路由</button>
+</form>
+</dialog>
+{% endif %}
+{% if page!='nodes' %}
+<dialog id=serverBox>{{close()}}
+<h2 id=serverTitle></h2>
+<form method=post action="/?page=servers" id=serverForm>{{action('agent')}}
+<input type=hidden name=id><div id=serverName>{{name()}}</div>面板地址（自动识别，可修改）
+<input name=panel type=url required placeholder="https://sync.example.com" value="{{default_url}}"><small>需要 HTTPS 反代 /install 和 /sync，地址不含路径。重新生成后，旧安装命令失效；新命令被下载时旧 Agent 将断开。</small>
+<button>生成一次性安装命令</button>
+</form>
+</dialog>
+{% endif %}
+{% if page=='nodes' %}
+<dialog id=urlBox>{{close()}}
+<h2 id=urlTitle>导入 URL 节点</h2>
+<form id=urlForm method=post action="/?page=nodes#url">{{action('url')}}
+<input type=hidden name=id>单节点链接
+<textarea name=url required placeholder="ss://、socks:// 或 socks5://"></textarea>名称
+<input name=name maxlength=60 placeholder="留空自动使用链接备注或地址">备注
+<input name=note maxlength=200 placeholder="选填，仅在面板显示"><small>自动解析 SS2022 或 SOCKS5，仅用作出口，不在服务器创建监听端口。编辑后会更新引用此出口的入口。</small>
+<button>保存</button>
+</form>
+</dialog>
+{% endif %}
+{% if page!='overview' %}
+<dialog id=lineBox>{{close()}}
+<h2 id=lineTitle>新建节点</h2>{% if not states %}<p class=notice>请先接入一台服务器，或在节点页导入 URL 落地。</p><a class=link href="/?page=servers">前往服务器 →</a>{% else %}
+<form method=post action="/?page=nodes" id=lineForm>{{action('line')}}
+<input type=hidden name=id>{{name()}}服务器
+<select name=agent required>{% for id in states %}
+<option value="{{id}}">{{nodes[id].name}}</option>{% endfor %}</select>
+<div class=fields>
+<label>角色
+<select name=role>
+<option value=relay>直连</option>
+<option value=exit>落地</option>
+<option value=dual>落地（可直连）</option></select></label>
+<label>协议
+<select name=kind>
+<option value=vless>VLESS · REALITY</option>
+<option value=shadowsocks>SS2022</option></select></label></div>
+<small id=dualHint hidden>普通落地仅供出口使用。「落地（可直连）」仅在未绑定时允许直连。</small>
+<label id=methodField>加密方法
+<select name=method>{% for m in ['aes-128-gcm','aes-256-gcm','chacha20-poly1305'] %}
+<option value="2022-blake3-{{m}}">{{m|upper}}</option>{% endfor %}</select></label>
+<div class=row><span>监听地址</span>
+<button type=button class=link onclick="refreshStatus().then(fillIP)">重新获取</button></div>
+<input name=ip required><small id=ipHint></small>
+端口
+<input name=port type=number min=1 max=65535 value=443 required>
+<label id=sniField>REALITY 握手域名
+<input name=sni placeholder="example.com"></label>
+备注
+<input name=note maxlength=200 placeholder="选填，仅在面板显示">
+<details class=keyEdit id=keyEdit hidden><summary>高级 · 修改密钥</summary><small>留空保留当前密钥。修改后需要重新分发链接。不会回显私钥。</small>
+<fieldset id=ssFields style="border:0;padding:0;margin:0">
+<input type=password autocomplete=new-password name=ss_key placeholder="SS2022 Base64 密钥"></fieldset>
+<fieldset id=realityFields style="border:0;padding:0;margin:0">
+<input name=user_uuid placeholder="UUID">
+<input name=short_id placeholder="Short ID（2–16 位偶数长度十六进制）">
+<input type=password autocomplete=new-password name=private_key placeholder="REALITY 私钥，自动计算公钥"></fieldset>
+<label class=check>
+<input type=checkbox name=rotate>重新生成全部凭证（忽略上方输入）</label></details>
+<p id=editHint class=notice hidden>保持原服务器和出口关系。切换协议或加密方法会生成新凭证；修改地址、端口或握手域名后需更新客户端链接。</p>
+<button>保存并下发</button>
+</form>{% endif %}
+</dialog>
+{% endif %}

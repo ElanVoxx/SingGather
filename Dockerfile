@@ -6,6 +6,7 @@ COPY requirements.txt .
 RUN apk add --no-cache libstdc++ ca-certificates && pip install --no-cache-dir -r requirements.txt && sing-box version
 COPY contract.py hardware.py core.py panel.py agent.py test_app.py ./
 COPY templates templates
+COPY static static
 RUN python -m unittest
 CMD ["python","panel.py"]
 

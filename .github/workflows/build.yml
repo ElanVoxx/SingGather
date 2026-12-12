@@ -11,6 +11,8 @@ jobs:
       - run: bash -n install.sh && docker build --platform linux/amd64 --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t sg .
       - name: Verify official sing-box mount and startup
         run: bash install.sh --verify-core
+      - name: Test packaged panel and local Agent on isolated loopback
+        run: docker run --rm -i --network none -e SG_DISPOSABLE_TEST=yes sg python - < ci/smoke.py
       - if: github.ref == 'refs/heads/main'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}

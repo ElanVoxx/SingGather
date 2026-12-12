@@ -1,25 +1,37 @@
-import hardware
+import hashlib
+import json
+import os
 import re
+import secrets
+import sys
+import threading
+import time
+from collections import Counter
+from functools import lru_cache
 from ipaddress import ip_address
-import agent
+from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
-import json, os, secrets, sys, threading, time, hashlib
-from pathlib import Path
-from flask import Flask, request, session, render_template, abort, redirect
-from werkzeug.security import generate_password_hash, check_password_hash
+
+from flask import Flask, abort, redirect, render_template, request, session
+from werkzeug.security import check_password_hash, generate_password_hash
+
+import agent
+import hardware
+from contract import revision
 from core import (
     build,
-    external,
     config,
-    share_url,
-    split_link,
     edit_credentials,
+    external,
+    share_url,
     source_for,
+    split_link,
 )
 
 app = Flask(__name__)
 app.config.update(
+    APP_VERSION="0.1.0-beta.1",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -76,10 +88,50 @@ def save(path, data):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data), encoding="utf8")
     tmp.replace(path)
+    if path == store:
+        _snapshot.cache_clear()
 
 
 def read():
     return json.loads(store.read_text()) if store.exists() else {}
+
+
+class Snapshot(dict):
+    """Read-only under lock. Writers always load a separate copy with read()."""
+
+    def __init__(self, nodes):
+        super().__init__(nodes)
+        self.compiled = {}
+        self.tokens = {
+            n["hash"]: i
+            for i, n in nodes.items()
+            if n["role"] == "agent" and i != "local" and n.get("hash")
+        }
+
+
+@lru_cache(maxsize=1)
+def _snapshot(path, stamp):
+    return Snapshot(read())
+
+
+def snapshot():
+    try:
+        st = store.stat()
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    except FileNotFoundError:
+        stamp = None
+    return _snapshot(store, stamp)
+
+
+def desired_config(nodes, id):
+    cache = getattr(nodes, "compiled", None)
+    if cache is not None and id in cache:
+        return cache[id]
+    cfg = config(nodes, id)
+    result = (cfg, revision(cfg))
+    if cache is not None:
+        cache[id] = result
+    return result
 
 
 def digest(key):
@@ -88,8 +140,10 @@ def digest(key):
 
 @app.after_request
 def headers(r):
-    r.headers["Cache-Control"] = "no-store"
+    if request.endpoint != "static":
+        r.headers["Cache-Control"] = "no-store"
     r.headers["X-Frame-Options"] = "DENY"
+    r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
     return r
 
@@ -120,8 +174,7 @@ def heartbeat(nodes, id, rev, error, report=None):
         cores[id] = dict(state=state, version=report.get("version", "")[:48])
     else:
         cores.pop(id, None)
-    cfg = config(nodes, id)
-    desired = digest(json.dumps(cfg, sort_keys=True))
+    cfg, desired = desired_config(nodes, id)
     state = "已同步" if rev == desired else "等待应用"
     if error:
         state = (
@@ -140,23 +193,27 @@ def heartbeat(nodes, id, rev, error, report=None):
 def sync():
     key = digest(request.headers.get("Authorization", ""))
     with lock:
-        nodes = read()
-        for id, n in nodes.items():
-            if id != "local" and secrets.compare_digest(key, n.get("hash", "")):
-                record_addresses(id, request.form)
-                return heartbeat(
-                    nodes,
-                    id,
-                    request.form.get("rev"),
-                    request.form.get("error"),
-                    request.form,
-                )
-    abort(403)
+        nodes = snapshot()
+        id = nodes.tokens.get(key)
+        if not id:
+            abort(403)
+        f = request.form
+        record_addresses(id, f)
+        result = heartbeat(nodes, id, f.get("rev"), f.get("error"), f)
+        # Older agents do not send the generation and always receive full JSON.
+        if (
+            not f.get("error")
+            and f.get("rev") == result["rev"]
+            and f.get("applied_generation") == str(result["generation"])
+            and f.get("core_state") == ("paused" if result["paused"] else "running")
+        ):
+            return "", 204
+        return result
 
 
 def local_sync(rev, error, **report):
     with lock:
-        nodes = read()
+        nodes = snapshot()
         if "local" in nodes:
             record_addresses("local", agent.addresses())
             return heartbeat(nodes, "local", rev, error, report)
@@ -166,7 +223,7 @@ def supervise_local():
     while True:
         try:
             with lock:
-                enabled = "local" in read()
+                enabled = "local" in snapshot()
             if enabled:
                 agent.main(local_sync)
                 for name in ("live.json", "new.json", "paused"):
@@ -179,12 +236,6 @@ def supervise_local():
 def change(nodes, f):
     op = f["op"]
     id = secrets.token_hex(8)
-    if op == "dual":
-        n = nodes[f["id"]]
-        if n["role"] != "exit" or not n.get("agent"):
-            raise ValueError("仅自建落地可标记")
-        n["dual"] = not n.get("dual", False)
-        return
     if op == "control":
         id = f["id"]
         n = nodes[id]
@@ -344,11 +395,7 @@ def server_states(nodes):
             states[id] = (
                 "离线"
                 if time.time() - t > 45
-                else (
-                    s
-                    if digest(json.dumps(config(nodes, id), sort_keys=True)) == r
-                    else "待下发"
-                )
+                else (s if desired_config(nodes, id)[1] == r else "待下发")
             )
     seen = {id: int(time.time() - status[id][0]) for id in states if id in status}
     return states, seen
@@ -361,7 +408,11 @@ def display_order(nodes):
 
 @app.post("/api/order")
 def reorder():
-    if not session.get("admin") or request.form.get("csrf") != session.get("csrf"):
+    if (
+        not session.get("admin")
+        or not session.get("csrf")
+        or request.form.get("csrf") != session.get("csrf")
+    ):
         abort(403)
     ids = request.form.getlist("id")
     group = request.form.get("group")
@@ -412,6 +463,20 @@ def check_core():
         return dict(error="无法获取官方稳定版，请检查面板服务器网络或稍后再试"), 502
 
 
+@app.get("/healthz")
+def health():
+    # Check data loading, templates and assets without exposing any server details.
+    with lock:
+        snapshot()
+    for template in ("index.html", "dialogs.html", "monitor.html"):
+        app.jinja_env.get_template(template)
+    if not all(
+        (Path(app.static_folder) / name).is_file() for name in ("app.js", "app.css")
+    ):
+        abort(503)
+    return "", 204
+
+
 @app.get("/api/hardware")
 def hardware_stats():
     if not session.get("admin"):
@@ -424,8 +489,10 @@ def api_status():
     if not session.get("admin"):
         abort(403)
     with lock:
-        states, seen = server_states(read())
-        return dict(states=states, seen=seen, addresses=addresses, cores=cores)
+        states, seen = server_states(snapshot())
+        return dict(
+            states=states, seen=seen, addresses=addresses.copy(), cores=cores.copy()
+        )
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -447,13 +514,13 @@ def index():
         session.clear()
         return redirect("/")
     with lock:
-        nodes = read()
         page = request.args.get("page", "overview")
         if page not in ("overview", "servers", "nodes"):
             abort(404)
         command = error = None
         if request.method == "POST":
             try:
+                nodes = read()
                 key = change(nodes, f)
                 save(store, nodes)
                 if not key:
@@ -465,27 +532,33 @@ def index():
             except (ValueError, KeyError, UnicodeError) as e:
                 error = (
                     str(e)
-                    if type(e) == ValueError and str(e).isascii() is False
+                    if type(e) is ValueError and not str(e).isascii()
                     else "参数错误，请检查链接、地址和选项"
                 )
+        nodes = snapshot()
         states, seen = server_states(nodes)
-        return render_template(
-            "index.html",
-            nodes={i: nodes[i] for i in display_order(nodes)},
-            states={i: states[i] for i in display_order(nodes) if i in states},
-            share_url=share_url,
-            metrics=hardware.snapshot() if page == "overview" else None,
-            bound={n.get("target") for n in nodes.values() if n.get("target")},
-            cores=cores,
-            addresses=addresses,
-            command=command,
-            error=error,
-            page=page,
-            default_url=next(
-                (n["panel"] for n in reversed(nodes.values()) if "panel" in n), ""
-            ),
-            seen=seen,
-        )
+        current_cores = cores.copy()
+        current_addresses = addresses.copy()
+    # Rendering and reading /proc must not block Agent syncs.
+    order = display_order(nodes)
+    return render_template(
+        "index.html",
+        nodes={i: nodes[i] for i in order},
+        states={i: states[i] for i in order if i in states},
+        counts=Counter(n["agent"] for n in nodes.values() if n.get("agent")),
+        share_url=share_url,
+        metrics=hardware.snapshot() if page == "overview" else None,
+        bound={n["target"] for n in nodes.values() if n.get("target")},
+        cores=current_cores,
+        addresses=current_addresses,
+        command=command,
+        error=error,
+        page=page,
+        default_url=next(
+            (n["panel"] for n in reversed(nodes.values()) if "panel" in n), ""
+        ),
+        seen=seen,
+    )
 
 
 if __name__ == "__main__":

@@ -1,9 +1,13 @@
-from contract import validate_config, validate_response
+import json
+import os
 import socket
-import hashlib, json, os, subprocess, time
+import subprocess
+import time
 from pathlib import Path
-from urllib.request import Request, HTTPRedirectHandler, build_opener
 from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from contract import revision, validate_config, validate_response
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -62,6 +66,18 @@ def remote_sync():
             },
         )
         with client.open(req, timeout=10) as response:
+            if (
+                response.status == 204
+                and rev
+                and "applied_generation" in report
+                and not error
+                and report.get("core_state") in ("running", "paused")
+            ):
+                return dict(
+                    rev=rev,
+                    paused=report["core_state"] == "paused",
+                    generation=report["applied_generation"],
+                )
             body = response.read(4 * 1024 * 1024 + 1)
             if len(body) > 4 * 1024 * 1024:
                 raise ValueError("面板响应过大")
@@ -90,6 +106,7 @@ def main(local_sync=None):
     proc = None
     rev = error = ""
     generation = None
+    failed = None
     while True:
         try:
             if proc and proc.poll() is not None:
@@ -104,11 +121,7 @@ def main(local_sync=None):
             ):
                 try:
                     proc = start(live)
-                    rev = hashlib.sha256(
-                        json.dumps(
-                            json.loads(live.read_bytes()), sort_keys=True
-                        ).encode()
-                    ).hexdigest()
+                    rev = revision(json.loads(live.read_bytes()))
                 except (RuntimeError, ValueError, KeyError, TypeError):
                     error = "start"
             state = (
@@ -116,12 +129,22 @@ def main(local_sync=None):
                 if paused.exists()
                 else "running" if proc else "failed" if error else "starting"
             )
-            result = fetch(rev, error, core_state=state, version=version)
+            report = dict(core_state=state, version=version)
+            if generation is not None:
+                report["applied_generation"] = generation
+            result = fetch(rev, error, **report)
             if result is None:
                 stop(proc)
                 return
             hold = result.get("paused", False)
             requested = result.get("generation", 0)
+            request_id = (result["rev"], requested, hold)
+            if failed == request_id and (proc or paused.exists()):
+                # Do not repeatedly stop a healthy rolled-back process. A new
+                # revision or explicit restart (generation change) retries it.
+                time.sleep(3 if local_sync else 10)
+                continue
+            failed = None
             if hold and not paused.exists():
                 paused.touch()
                 stop(proc)
@@ -134,6 +157,7 @@ def main(local_sync=None):
                 or (generation is not None and requested != generation)
             )
             if rev != result["rev"] or restart:
+                failed = request_id
                 error = "apply"
                 tmp.write_text(json.dumps(result["config"]))
                 subprocess.run(
@@ -150,10 +174,13 @@ def main(local_sync=None):
                     stop(proc)
                     proc = None
                     if previous and live.exists():
+                        rev = ""
                         proc = start(live)
+                        rev = revision(json.loads(live.read_bytes()))
                     raise
                 if not hold:
                     paused.unlink(missing_ok=True)
+                failed = None
                 rev = result["rev"]
                 generation = requested
                 error = ""

@@ -1,8 +1,14 @@
-import unittest, json, shutil, subprocess, base64, tempfile
+import base64
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
 from pathlib import Path
 from unittest.mock import patch
+
 import panel
-from core import config, build, external, AES
+from core import AES, build, config, external
 
 
 def line(**kwargs):
@@ -58,8 +64,9 @@ class Cases(unittest.TestCase):
             self.assertEqual(panel.addresses["a"], dict(ipv4="192.0.2.1"))
 
     def test_share_urls(self):
+        from urllib.parse import parse_qs, unquote, urlsplit
+
         from core import share_url
-        from urllib.parse import parse_qs, urlsplit, unquote
 
         _, out = build(line())
         v = urlsplit(share_url(dict(name="香港 #1", outbound=out)))
@@ -304,8 +311,9 @@ class Cases(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("sing-box"), "requires sing-box")
     def test_local_apply(self):
-        import agent
         from contextlib import chdir
+
+        import agent
 
         with tempfile.TemporaryDirectory() as d, chdir(d):
             replies = []
@@ -330,7 +338,10 @@ class Cases(unittest.TestCase):
         entry = list(nodes)[-1]
         self.assertTrue(nodes[entry]["dual"])
         before = config(nodes, "local")
-        panel.change(nodes, dict(op="dual", id=entry))
+        panel.change(
+            nodes,
+            line(op="edit", id=entry, agent="local", role="exit", kind="shadowsocks"),
+        )
         self.assertFalse(nodes[entry]["dual"])
         with patch.object(panel, "cores", {}), patch.object(panel, "status", {}):
             for cmd, hold, generation in [
@@ -349,9 +360,10 @@ class Cases(unittest.TestCase):
                 self.assertNotEqual(before, r["config"])
 
     def test_agent_lifecycle(self):
-        import agent
         from contextlib import chdir
         from unittest.mock import Mock
+
+        import agent
 
         events = []
         process = Mock()
@@ -431,6 +443,87 @@ class Cases(unittest.TestCase):
                 ),
             )
             self.assertEqual(len(panel.local_sync("", "")["config"]["inbounds"]), 1)
+
+    def test_sync_cache_and_legacy_client(self):
+        panel.app.config.update(TESTING=True, SECRET_KEY="test")
+        c = panel.app.test_client()
+        with tempfile.TemporaryDirectory() as d, patch.object(
+            panel, "store", Path(d) / "nodes.json"
+        ), patch.object(panel, "status", {}), patch.object(
+            panel, "cores", {}
+        ), patch.object(
+            panel, "config", wraps=config
+        ) as compile_config:
+            nodes = {"a": dict(name="A", role="agent", hash=panel.digest("sample"))}
+            panel.save(panel.store, nodes)
+
+            def sync(**fields):
+                return c.post("/sync", headers={"Authorization": "sample"}, data=fields)
+
+            first = sync().json
+            report = dict(rev=first["rev"], core_state="running", applied_generation=0)
+            self.assertEqual(sync(**report).status_code, 204)
+            self.assertEqual(sync(rev=first["rev"]).json, first)
+            self.assertEqual(sync(**report, error="apply").status_code, 200)
+            with c.session_transaction() as session:
+                session.update(admin=True, csrf="test")
+            self.assertEqual(c.get("/api/status").status_code, 200)
+            self.assertEqual(compile_config.call_count, 1)
+            nodes["a"]["paused"] = True
+            panel.save(panel.store, nodes)
+            self.assertTrue(sync(**report).json["paused"])
+            nodes["a"].update(paused=False, generation=1)
+            panel.save(panel.store, nodes)
+            self.assertEqual(sync(**report).json["generation"], 1)
+            panel.change(nodes, line())
+            panel.save(panel.store, nodes)
+            self.assertNotEqual(sync(**report).json["rev"], first["rev"])
+            self.assertEqual(compile_config.call_count, 4)
+
+    def test_failed_revision_does_not_restart_healthy_fallback(self):
+        from contextlib import chdir
+        from unittest.mock import Mock
+
+        import agent
+        from contract import revision
+
+        live = config({}, "local")
+        good = revision(live)
+        proc = Mock()
+        proc.poll.return_value = None
+        events = []
+
+        def fetch(rev, error, **report):
+            events.append((rev, error))
+            i = len(events)
+            if i > 5:
+                return None
+            return dict(
+                config=live, rev=good if i == 1 else "bad", generation=int(i >= 5)
+            )
+
+        with tempfile.TemporaryDirectory() as d, chdir(d), patch.object(
+            agent.time, "sleep"
+        ), patch.object(
+            agent.subprocess, "check_output", return_value="sing-box version 1.14.9"
+        ), patch.object(
+            agent.subprocess, "run"
+        ), patch.object(
+            agent, "start", side_effect=[proc, RuntimeError("port busy"), proc, proc]
+        ) as start:
+            agent.main(fetch)
+            self.assertEqual(events[2:5], [(good, "apply")] * 3)
+            self.assertEqual(start.call_count, 4)
+            self.assertEqual(events[-1], ("bad", ""))
+
+    def test_release_assets(self):
+        client = panel.app.test_client()
+        self.assertEqual(client.get("/healthz").status_code, 204)
+        for path in ("/static/app.js", "/static/app.css"):
+            with client.get(path) as r:
+                self.assertEqual(r.status_code, 200)
+                self.assertTrue(r.headers.get("ETag"))
+        self.assertEqual(client.get("/").headers["Cache-Control"], "no-store")
 
     def test_panel(self):
         panel.app.config.update(
