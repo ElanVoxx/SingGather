@@ -8,14 +8,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: bash -n install.sh && docker build -t sg .
+      - run: bash -n install.sh && docker build --platform linux/amd64 --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t sg .
       - if: github.ref == 'refs/heads/main'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           image=ghcr.io/${GITHUB_REPOSITORY,,}
-          for tag in latest "$GITHUB_SHA"; do
+          for tag in "$GITHUB_SHA" latest; do
             docker tag sg "$image:$tag"
-            docker push "$image:$tag"
+            echo "Publishing $image:$tag"
+            docker push --platform linux/amd64 "$image:$tag"
           done
