@@ -118,6 +118,9 @@ def main(local_sync=None):
                     proc = start(live) if live.exists() else None
                     raise
                 rev = result["rev"]
+                # Acknowledge the applied revision without waiting a polling cycle.
+                error = ""
+                continue
             if not local_sync and not ready.exists():
                 ready.touch()
                 print("Agent: 面板已确认心跳，配置已应用", flush=True)

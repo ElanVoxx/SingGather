@@ -6,7 +6,7 @@ import json, os, secrets, sys, threading, time, hashlib
 from pathlib import Path
 from flask import Flask, request, session, render_template, abort, redirect
 from werkzeug.security import generate_password_hash, check_password_hash
-from core import build, external, config
+from core import build, external, config, share_url
 
 app = Flask(__name__)
 app.config.update(
@@ -253,6 +253,37 @@ def server_states(nodes):
     return states, seen
 
 
+def display_order(nodes):
+    # Presentation order only. Config generation must retain insertion order.
+    return sorted(reversed(nodes), key=lambda i: nodes[i].get("rank", float("inf")))
+
+
+@app.post("/api/order")
+def reorder():
+    if not session.get("admin") or request.form.get("csrf") != session.get("csrf"):
+        abort(403)
+    ids = request.form.getlist("id")
+    group = request.form.get("group")
+    if group not in ("servers", "nodes") or len(ids) != len(set(ids)) or not ids:
+        abort(400)
+    with lock:
+        nodes = read()
+        order = [
+            i
+            for i in display_order(nodes)
+            if (nodes[i]["role"] == "agent") == (group == "servers")
+        ]
+        chosen = set(ids)
+        if not chosen.issubset(order):
+            abort(409)
+        replacement = iter(ids)
+        for rank, i in enumerate(order):
+            item = next(replacement) if i in chosen else i
+            nodes[item]["rank"] = rank
+        save(store, nodes)
+    return "", 204
+
+
 @app.get("/api/status")
 def api_status():
     if not session.get("admin"):
@@ -305,8 +336,9 @@ def index():
         states, seen = server_states(nodes)
         return render_template(
             "index.html",
-            nodes=nodes,
-            states=states,
+            nodes={i: nodes[i] for i in display_order(nodes)},
+            states={i: states[i] for i in display_order(nodes) if i in states},
+            share_url=share_url,
             addresses=addresses,
             command=command,
             error=error,

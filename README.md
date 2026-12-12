@@ -40,6 +40,12 @@ sync.example.com {
 3. 新建「落地」仅支持 SS2022，默认 AES-128-GCM，可用 IPv4 或 IPv6。旧版已有 REALITY 落地仍保留。也可导入 `ss://BASE64URL(method:password)@host:port#name`、`socks5://user:password@host:port` 或 `socks5://BASE64(user:password)@host:port` 单节点链接。IPv6 链接地址加方括号。SS2022 仅单密钥。要中转，在直连节点点击「设置中转」，选择其他服务器的落地或导入的 URL；「调整中转 → 本机直出」恢复直连。改变落地不更换入口密钥，重载时会短暂断流。
 4. Agent 用 host 网络，按需在宿主机放行实际业务端口（VLESS TCP，SS2022 TCP/UDP）。建议落地只允许中转服务器来源。排错用 `docker logs --tail 50 sg-agent` 或 `docker logs --tail 50 sg-panel`。日志可能含敏感信息，分享前脱敏。
 
+## 排序、分享与同步
+
+- 拖动服务器列表、节点页服务器标签或节点行左侧的 ⠿ 保存顺序。服务器列表和服务器标签共用顺序。「全部节点」「URL 导入」固定。筛选时只交换可见节点的位置，排序不触发核心重载。
+- 在节点的「配置」中复制单节点 URL，REALITY 为 `vless://`，SS2022 为 `ss://方法:密钥@地址:端口#名称`，IPv6 使用方括号。链接包含连接凭证，请勿公开。
+- 「待下发」表示配置已改变，尚未被 Agent 拉取。「等待应用」表示已收到拉取请求，但 Agent 尚未确认运行中的配置版本与面板一致。新版 Agent 应用成功后立即回报。「已同步」只表示配置版本一致，不代表外网连通性。长时间未确认时检查 `docker logs --tail 40 sg-agent`（内置 Agent 看 `sg-panel`）。
+
 ## 面板本机和在线状态
 
 在「服务器」点「启用本机」，即可使用面板容器内置 Agent，无需安装命令、访问公网或挂载 Docker 套接字。本机与远端共用节点创建流程，绑定宿主机真实 IP。请避开 Caddy、面板及已有独立 Agent 的监听端口。本机 sing-box 会随面板重启而短暂断流，日志看 `docker logs sg-panel`。请勿在相同端口重复部署。

@@ -3,7 +3,7 @@ import secrets
 import uuid
 import re
 from ipaddress import ip_address
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, quote, urlencode
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 AES = "2022-blake3-aes-256-gcm"
@@ -14,10 +14,44 @@ def decode(s):
     return base64.b64decode(s + "=" * (-len(s) % 4), altchars=b"-_", validate=True)
 
 
+def share_url(node):
+    o = node["outbound"]
+    host = o["server"]
+    if ":" in host:
+        host = f"[{host}]"
+    dest = f"{host}:{o['server_port']}"
+    label = quote(node["name"], safe="")
+    if o["type"] == "vless":
+        tls = o["tls"]
+        reality = tls["reality"]
+        params = urlencode(
+            dict(
+                encryption="none",
+                flow=o["flow"],
+                security="reality",
+                pbk=reality["public_key"],
+                sid=reality["short_id"],
+                sni=tls["server_name"],
+                fp="edge",
+            )
+        )
+        return f"vless://{o['uuid']}@{dest}?{params}#{label}"
+    if o["type"] == "shadowsocks":
+        return f"ss://{o['method']}:{o['password']}@{dest}#{label}"
+    auth = ""
+    if o.get("username") or o.get("password"):
+        auth = quote(o["username"], safe="") + ":" + quote(o["password"], safe="") + "@"
+    return f"socks5://{auth}{dest}#{label}"
+
+
 def external(raw):
     raw = raw.strip().split("#")[0]
     if raw.startswith("ss://") and "@" not in raw:
         raw = "ss://" + decode(raw[5:].rstrip("/")).decode()
+    # A raw SS2022 key may contain a slash before the host delimiter.
+    if raw.startswith("ss://2022-") and "@" in raw:
+        auth, host = raw[5:].rsplit("@", 1)
+        raw = "ss://" + auth.replace("/", "%2F") + "@" + host
     u = urlsplit(raw)
     if not u.hostname or not u.port or u.path not in ("", "/") or u.query:
         raise ValueError("需要单条无插件节点链接")
@@ -33,7 +67,7 @@ def external(raw):
         type="shadowsocks",
         method=user,
         password=base64.b64encode(decode(pwd)).decode(),
-        **dst
+        **dst,
     )
 
 
@@ -80,7 +114,7 @@ def build(form):
                     handshake=dict(server=host, server_port=443),
                     private_key=enc(key.private_bytes_raw()),
                     short_id=[sid],
-                )
+                ),
             ),
         )
         outbound.update(
@@ -92,8 +126,8 @@ def build(form):
                     enabled=True,
                     public_key=enc(key.public_key().public_bytes_raw()),
                     short_id=sid,
-                )
-            )
+                ),
+            ),
         )
     else:
         raise ValueError("不支持的协议")

@@ -57,6 +57,59 @@ class Cases(unittest.TestCase):
             panel.record_addresses("a", dict(ipv4="192.0.2.1", ipv6="::ffff:192.0.2.1"))
             self.assertEqual(panel.addresses["a"], dict(ipv4="192.0.2.1"))
 
+    def test_share_urls(self):
+        from core import share_url
+        from urllib.parse import parse_qs, urlsplit, unquote
+
+        _, out = build(line())
+        v = urlsplit(share_url(dict(name="香港 #1", outbound=out)))
+        self.assertEqual(
+            (v.scheme, v.hostname, v.username, unquote(v.fragment)),
+            ("vless", "192.0.2.1", out["uuid"], "香港 #1"),
+        )
+        q = parse_qs(v.query)
+        self.assertEqual(q["pbk"], [out["tls"]["reality"]["public_key"]])
+        self.assertEqual(q["fp"], ["edge"])
+        _, out = build(
+            line(
+                kind="shadowsocks",
+                role="exit",
+                ip="2001:db8::1",
+                method="2022-blake3-aes-128-gcm",
+            )
+        )
+        out["password"] = base64.b64encode(bytes([255]) * 16).decode()
+        url = share_url(dict(name="HK-Xz", outbound=out))
+        self.assertEqual(
+            url,
+            "ss://2022-blake3-aes-128-gcm:"
+            + out["password"]
+            + "@[2001:db8::1]:443#HK-Xz",
+        )
+        self.assertEqual(external(url), out)
+
+    def test_display_order(self):
+        panel.app.config.update(TESTING=True, SECRET_KEY="test")
+        c = panel.app.test_client()
+        nodes = {"a": dict(role="agent", name="a")}
+        for i in range(3):
+            panel.change(nodes, line(name=str(i), port=9000 + i))
+        first, middle, last = list(nodes)[1:]
+        with tempfile.TemporaryDirectory() as d, patch.object(
+            panel, "store", Path(d) / "nodes.json"
+        ):
+            panel.save(panel.store, nodes)
+            data = dict(group="nodes", csrf="test", id=[first, last])
+            self.assertEqual(c.post("/api/order", data=data).status_code, 403)
+            with c.session_transaction() as session:
+                session.update(admin=True, csrf="test")
+            self.assertEqual(c.post("/api/order", data=data).status_code, 204)
+            updated = panel.read()
+            self.assertEqual(panel.display_order(updated)[:3], [first, middle, last])
+            self.assertEqual(config(nodes, "a"), config(updated, "a"))
+            data.update(id=["a"])
+            self.assertEqual(c.post("/api/order", data=data).status_code, 409)
+
     def test_links(self):
         key = base64.b64encode(bytes(32)).decode()
         auth = base64.urlsafe_b64encode((AES + ":" + key).encode()).decode().rstrip("=")

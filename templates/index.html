@@ -6,6 +6,8 @@
 @media(max-width:950px){.stats{grid-template-columns:1fr 1fr}aside{position:static;width:auto;flex-direction:row;align-items:center;flex-wrap:wrap;padding:12px}aside .brand{width:100%;margin:0 0 6px}aside form{margin:0 0 0 auto}aside a,aside button{padding:7px 10px}aside svg{display:none}main{margin:0;padding:22px 14px}.card{padding:14px}.card svg{width:28px;height:28px;padding:5px}.stats{gap:10px}.pad{padding:16px}.search{width:145px}}
 
 .tabs{display:flex;gap:6px;overflow-x:auto;padding:6px;background:#e9eef7;border-radius:12px;margin:20px 0 0}.tabs button{background:transparent;color:#516486;white-space:nowrap;padding:9px 15px}.tabs button.active{background:white;color:#2356d4;box-shadow:0 2px 5px #21395d14}.tabs em{font:12px system-ui;margin-left:6px;opacity:.8}.tabs+section{margin-top:12px}#lineBox{max-height:92vh;overflow-y:auto}.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}.fields>*{min-width:0}#ipHint{display:block;margin:-8px 0 13px}.scroll td:last-child{white-space:nowrap}#navMessage{color:#bb3942}#routeBox select{margin-top:12px}
+
+.grip{display:inline-block;cursor:grab;touch-action:none;user-select:none;color:#8392ac;padding:4px 8px;margin-left:-6px;font:bold 18px monospace;vertical-align:middle}.grip:hover{color:#285bdf}.moving{opacity:.5}.dropBefore{box-shadow:inset 0 3px #376aec}.dropAfter{box-shadow:inset 0 -3px #376aec}.tabs .dropBefore{box-shadow:inset 3px 0 #376aec}.tabs .dropAfter{box-shadow:inset -3px 0 #376aec}#sortNotice{position:fixed;bottom:24px;left:50%;background:#172944;color:white;padding:10px 18px;border-radius:10px;z-index:10;pointer-events:none}
 </style></head><body>
 {% macro icon(i) %}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"><path d="{{ {'overview':'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','servers':'M3 3h18v7H3z M3 14h18v7H3z M6 6.5h3 M6 17.5h3','nodes':'M9 3h6v6H9z M3 16h6v5H3z M15 16h6v5h-6z M12 9v4 M6 16v-3h12v3','pulse':'M2 12h5l3-8 4 16 3-8h5','exit':'M14 4h6v6 M20 4L10 14 M10 5H4v15h15v-6'}[i] }}"/></svg>{% endmacro %}
 {% macro action(op) %}<input type=hidden name=csrf value="{{session.csrf}}"><input type=hidden name=op value="{{op}}">{% endmacro %}
@@ -19,17 +21,18 @@
 {% set relays=nodes.values()|selectattr('role','eq','relay')|list %}{% set exits=nodes.values()|selectattr('role','eq','exit')|list %}
 {% set online=states|length-states.values()|select('eq','离线')|list|length %}
 <aside>{{brand()}}{% for k,v in pages.items() %}<a href="/?page={{k}}" class="{{'active' if k==page}}">{{icon(k)}}{{v}}</a>{% endfor %}<form method=post>{{action('logout')}}<button>退出登录</button></form></aside>
-<main><div id=navMessage></div><header><div><small>管理控制台　/　{{pages[page]}}</small><h1>{{pages[page]}}</h1></div><div>
+{% macro grip() %}<span class=grip title="拖动排序，松开自动保存">⠿</span>{% endmacro %}
+<div id=sortNotice role=status hidden></div><main><div id=navMessage></div><header><div><small>管理控制台　/　{{pages[page]}}</small><h1>{{pages[page]}}</h1></div><div>
 {% if page=='nodes' %}<button class=soft onclick="showBox('urlBox')">导入 URL</button> <button onclick="showBox('lineBox')">＋ 新建节点</button>
 {% else %}<button class=soft onclick="navigateTo('/?page={{page}}',false)">↻ 刷新</button> {% if 'local' not in nodes %}<form style="display:inline" method=post onsubmit="return confirm('在面板容器内启用本机节点。若本机已有独立 Agent，请勿重复绑定相同端口。')">{{action('local')}}<button class=soft>启用本机</button></form> {% endif %}<button onclick="server()">＋ 添加服务器</button>{% endif %}</div></header>
 {% if error %}<p class=error>{{error}}</p>{% endif %}
-{% if page!='nodes' %}<small id=refreshState>每 5 秒自动刷新心跳</small>{% endif %}
+{% if page!='nodes' %}<small id=refreshState>每 5 秒自动刷新心跳</small> <small title="待下发：等待 Agent 拉取最新配置。等待应用：已收到拉取请求，尚未收到新版本的应用确认。已同步：运行版本与面板一致。">ⓘ 同步状态说明</small>{% endif %}
 {% if command %}<section class=pad><h2>在目标 VPS 执行一次</h2><p class=notice>root 直接执行，普通用户自动使用 sudo。命令 10 分钟内有效，下载一次即失效，请勿分享。安装后约 10 秒可看到心跳。</p><textarea readonly id=cmd>{{command}}</textarea><button onclick="copyText(this,'cmd')">复制安装命令</button> <a class=link href="/?page=servers">查看服务器 →</a></section>{% endif %}
 {% if page=='overview' %}<div class=stats>{% for i,title,count,hint,dst in [('servers','服务器',states|length,'已登记的 VPS','servers'),('pulse','在线服务器',online,(states|length-online)~' 台离线','servers'),('nodes','直连 / 中转',relays|length,'含已绑定落地的节点','nodes'),('exit','落地节点',exits|length,'含 URL 节点','nodes')] %}<a class=card id="card-{{i}}" href="/?page={{dst}}">{{icon(i)}}{{title}}<b>{{count}}</b><small>{{hint}}</small></a>{% endfor %}</div>{% endif %}
 {% if page=='nodes' %}
 <nav class=tabs aria-label="按服务器筛选">
 <button data-filter="" class=active>全部节点<em>{{relays|length+exits|length}}</em></button>
-{% for id in states %}<button data-filter="{{id}}">{{nodes[id].name}}<em>{{nodes.values()|selectattr('agent','defined')|selectattr('agent','eq',id)|list|length}}</em></button>{% endfor %}
+{% for id in states %}<button data-filter="{{id}}" data-sort="{{id}}">{{grip()}}{{nodes[id].name}}<em>{{nodes.values()|selectattr('agent','defined')|selectattr('agent','eq',id)|list|length}}</em></button>{% endfor %}
 {% set imported=exits|rejectattr('agent','defined')|list|length %}{% if imported %}<button data-filter="url">URL 导入<em>{{imported}}</em></button>{% endif %}
 </nav>
 {% endif %}
@@ -39,9 +42,9 @@
 <section><div class="pad row"><h2>{{'服务器状态' if machines else '节点列表'}}　<small id="count-{{group}}">{{total}} 条</small></h2>{% if page=='overview' %}<a class=link href="/?page={{group}}">全部{{pages[group]}} →</a>{% else %}<input class=search type=search placeholder="搜索{{pages[group]}}…" oninput="filterRows(this)">{% endif %}</div>
 {% if not total %}<div class=empty>{{icon(group)}}<h2>暂无{{pages[group]}}</h2>{{'添加 VPS，复制命令即可接入 Agent。' if machines else '在服务器上创建入口，或导入已有的落地链接。'}}<br><button class=soft onclick="{{'server()' if machines else "showBox('lineBox')"}}">{{'接入第一台服务器' if machines else '新建节点'}}</button></div>
 {% else %}<div class=scroll><table><thead><tr>{% for col in (['服务器','同步状态','最近心跳','节点数',''] if machines else ['节点 / 服务器','角色','协议','监听 / 目标地址','落地','']) %}<th>{{col}}</th>{% endfor %}</tr></thead><tbody>
-{% for id,n in nodes.items()|reverse if (n.role=='agent')==machines %}{% if page!='overview' or loop.index<=5 %}<tr data-host="{{n.agent|default('url')}}"><td><b>{{n.name}}</b>{% if id=='local' %}<br><small>内置 Agent</small>{% endif %}{% if not machines %}<br><small>{{nodes[n.agent].name if n.agent else 'URL 导入'}}</small>{% endif %}</td>
+{% for id,n in nodes.items() if (n.role=='agent')==machines %}{% if page!='overview' or loop.index<=5 %}<tr data-sort="{{id}}" data-group="{{group}}" data-host="{{n.agent|default('url')}}"><td>{% if page!='overview' %}{{grip()}}{% endif %}<b>{{n.name}}</b>{% if id=='local' %}<br><small>内置 Agent</small>{% endif %}{% if not machines %}<br><small>{{nodes[n.agent].name if n.agent else 'URL 导入'}}</small>{% endif %}</td>
 {% if machines %}<td><span data-state="{{id}}" class="badge {{'gray' if states[id]=='离线' else 'warn' if states[id]!='已同步'}}">● {{states[id]}}</span></td><td data-seen="{{id}}">{{(seen[id]~' 秒前') if id in seen else '暂无心跳'}}</td><td>{{nodes.values()|selectattr('agent','defined')|selectattr('agent','eq',id)|list|length}}</td><td><button class=link onclick="showBox('lineBox','{{id}}')">新建节点</button>{% if page!='overview' %}{% if id!='local' %}<button class=link onclick="server('{{id}}','{{n.panel|default('')}}')">安装命令</button>{% endif %}{{remove(id)}}{% endif %}</td>
-{% else %}<td><span class="badge {{'gray' if n.role=='exit'}}">{{'落地' if n.role=='exit' else '中转' if n.target else '直连'}}</span></td><td>{{{'vless':'VLESS · REALITY','shadowsocks':'SS2022','socks':'SOCKS5'}[n.outbound.type]}}</td><td>{{'['~n.outbound.server~']' if ':' in n.outbound.server else n.outbound.server}}:{{n.outbound.server_port}}</td><td>{{nodes[n.target].name if n.target else '本机直出' if n.role=='relay' else '—'}}</td><td>{% if n.role=='relay' %}<button class=link onclick="routeNode('{{id}}','{{n.agent}}','{{n.target}}')">{{'调整中转' if n.target else '设置中转'}}</button>{% endif %}{% if n.agent %}<button class=link onclick="showBox('cfg{{id}}')">配置</button><dialog id="cfg{{id}}">{{close()}}<h2>{{n.name}} · 客户端出站</h2><textarea rows=13 readonly id="text{{id}}">{{n.outbound|tojson(indent=2)}}</textarea><button onclick="copyText(this,'text{{id}}')">复制配置</button></dialog>{% endif %}{% if page!='overview' %}{{remove(id)}}{% endif %}</td>{% endif %}</tr>{% endif %}{% endfor %}
+{% else %}<td><span class="badge {{'gray' if n.role=='exit'}}">{{'落地' if n.role=='exit' else '中转' if n.target else '直连'}}</span></td><td>{{{'vless':'VLESS · REALITY','shadowsocks':'SS2022','socks':'SOCKS5'}[n.outbound.type]}}</td><td>{{'['~n.outbound.server~']' if ':' in n.outbound.server else n.outbound.server}}:{{n.outbound.server_port}}</td><td>{{nodes[n.target].name if n.target else '本机直出' if n.role=='relay' else '—'}}</td><td>{% if n.role=='relay' %}<button class=link onclick="routeNode('{{id}}','{{n.agent}}','{{n.target}}')">{{'调整中转' if n.target else '设置中转'}}</button>{% endif %}<button class=link onclick="showBox('cfg{{id}}')">配置</button><dialog id="cfg{{id}}">{{close()}}<h2>{{n.name}} · 节点链接</h2><p class=muted>Sub-Store 单节点 URL · 含连接凭证，请勿公开</p><textarea rows=6 readonly spellcheck=false id="text{{id}}">{{share_url(n)}}</textarea><button onclick="copyText(this,'text{{id}}')">复制链接</button></dialog>{% if page!='overview' %}{{remove(id)}}{% endif %}</td>{% endif %}</tr>{% endif %}{% endfor %}
 </tbody></table></div><p class=empty hidden>没有符合条件的记录</p>{% endif %}</section>{% endfor %}
 <dialog id=routeBox>{{close()}}<h2>设置中转</h2><p class=muted>为直连节点指定落地，不改变入口端口和密钥。选择本机直出可解除中转。</p>
 <form method=post id=routeForm>{{action('route')}}<input type=hidden name=id><select name=target><option value="">本机直出（不经中转）</option>{% for id,n in nodes.items() if n.role=='exit' %}<option value="{{id}}" data-host="{{n.agent|default('')}}">{{n.name}} · {{nodes[n.agent].name if n.agent else 'URL'}}</option>{% endfor %}</select><small id=routeHint></small><button>保存路由</button></form></dialog>
@@ -138,6 +141,7 @@ async function navigateTo(url,push=true){
 }
 document.addEventListener('click',e=>{
  if(e.button||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+ if(e.target.closest('.grip'))return;
  const tab=e.target.closest('.tabs button');
  if(tab){selectTab(tab.dataset.filter);history.replaceState({},'',location.pathname+location.search+(selected?'#'+selected:''));return}
  const link=e.target.closest('a[href^="/?page="]');if(!link)return;
@@ -145,6 +149,53 @@ document.addEventListener('click',e=>{
 });
 window.addEventListener('popstate',()=>navigateTo(location.href,false));
 selectTab(location.hash.slice(1));
+let drag=null,saving=false,noticeTimer;
+function notice(text){
+ const el=byId('sortNotice');el.hidden=false;el.textContent=text;
+ clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>el.hidden=true,2300)
+}
+document.addEventListener('pointerdown',e=>{
+ const handle=e.target.closest('.grip');if(!handle||saving||drag||e.button!==0)return;
+ e.preventDefault();handle.setPointerCapture(e.pointerId);
+ const item=handle.closest('[data-sort]'),parent=item.parentElement;
+ drag={item,parent,pointer:e.pointerId,group:item.dataset.group||'servers'};
+ item.classList.add('moving');
+});
+document.addEventListener('pointermove',e=>{
+ if(!drag||drag.pointer!==e.pointerId)return;
+ const {parent,item}=drag,horizontal=parent.matches('.tabs');
+ const scroller=horizontal?parent:document.scrollingElement,box=parent.getBoundingClientRect();
+ if(horizontal){if(e.clientX<box.left+20)scroller.scrollLeft-=14;else if(e.clientX>box.right-20)scroller.scrollLeft+=14}
+ else if(e.clientY<40)scroller.scrollTop-=16;else if(e.clientY>innerHeight-40)scroller.scrollTop+=16;
+ const over=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-sort]');
+ drag.over?.classList.remove('dropBefore','dropAfter');drag.over=null;
+ if(!over||over===item||over.parentElement!==parent)return;
+ drag.over=over;drag.after=!!(item.compareDocumentPosition(over)&Node.DOCUMENT_POSITION_FOLLOWING);
+ over.classList.add(drag.after?'dropAfter':'dropBefore');
+});
+async function finishDrag(e){
+ if(!drag||drag.pointer!==e.pointerId)return;
+ const {item,parent,over,after,group}=drag;drag=null;
+ item.classList.remove('moving');over?.classList.remove('dropAfter','dropBefore');
+ if(!over||e.type!=='pointerup'||!parent.isConnected)return;
+ const all=[...parent.children],visible=all.filter(el=>el.dataset.sort&&!el.hidden);
+ const dest=visible.indexOf(over);if(dest<0||!visible.includes(item))return;
+ visible.splice(visible.indexOf(item),1);visible.splice(dest,0,item);
+ const form=new URLSearchParams({group,csrf:document.querySelector('[name=csrf]').value});
+ for(const el of visible)form.append('id',el.dataset.sort);
+ let i=0;for(const el of all)parent.append(el.dataset.sort&&!el.hidden?visible[i++]:el);
+ saving=true;
+ try{
+  const r=await fetch('/api/order',{method:'POST',body:form});if(!r.ok)throw Error();
+  if(parent.matches('.tabs')){
+   const select=lineFields()?.agent;
+   if(select)for(const el of visible)select.append(select.querySelector(`option[value="${el.dataset.sort}"]`));
+  }
+  notice('排序已保存');
+ }catch{parent.append(...all);notice('保存失败，已恢复原排序，请刷新后重试')}
+ finally{saving=false}
+}
+for(const type of ['pointerup','pointercancel','lostpointercapture'])document.addEventListener(type,finishDrag);
 async function copyText(btn,id){const el=byId(id);el.select();try{await navigator.clipboard.writeText(el.value);btn.textContent='已复制'}catch{btn.textContent='已选中，请手动复制'}}
 async function refreshStatus(){
  const label=byId('refreshState');if(document.hidden)return;
