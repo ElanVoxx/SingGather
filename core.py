@@ -49,12 +49,16 @@ def build(form):
         raise ValueError("请输入本机具体单播 IP")
     if role not in ("relay", "exit") or not 1 <= port <= 65535:
         raise ValueError("角色或端口无效")
+    if role == "exit" and kind != "shadowsocks":
+        raise ValueError("新建落地仅支持 SS2022")
     inbound = dict(type=kind, listen=str(addr), listen_port=port)
     outbound = dict(type=kind, server=str(addr), server_port=port)
     if kind == "shadowsocks":
         if role == "relay" and addr.version != 6:
-            raise ValueError("SS2022 中转只允许 IPv6")
-        method = form["method"]
+            raise ValueError("SS2022 直连和中转只允许 IPv6")
+        method = form.get("method") or (
+            "2022-blake3-aes-128-gcm" if role == "exit" else AES
+        )
         key = base64.b64encode(secrets.token_bytes(METHODS[method])).decode()
         for d in (inbound, outbound):
             d.update(method=method, password=key)

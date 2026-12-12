@@ -36,8 +36,8 @@ sync.example.com {
 **从旧版升级**：先更新面板，并把 `/install` 加入 HTTPS 反代，两个路径都须允许 POST。已有 Agent 无需重装。不要开启请求正文日志。
 
 1. 在「服务器 → 添加服务器」填写名称，浏览器会优先预填当前 HTTPS 域名和端口；可手动改为独立的同步域名。通过 HTTP 访问时回退到上次设置。复制命令在装有 curl 的新 VPS 上执行，root 直接运行，普通用户自动调用 sudo，无需再选菜单。若已有 `/opt/singboxgather/agent/settings`，命令会在兑换前停止，请用 `docker ps -a --filter name=sg-agent` 检查原容器，不要直接删除数据。需要能拉取 GHCR 镜像。安装码 10 分钟内有效，下载一次或面板重启即失效。可从服务器列表重新生成；新命令被兑换时旧令牌失效，勿在运行中的服务器上重复安装。安装失败时检查 `docker logs sg-agent`，如已有旧安装请先备份并卸载。刷新面板查看同步情况。每 10 秒轮询，超过 45 秒无心跳显示离线。同步成功不代表线路对外可达。
-2. 先建落地：选择 Agent、落地、协议和实际绑定在本机网卡上的地址；也可直接导入单条 `ss://BASE64URL(method:password)@host:port#name`、`socks5://user:password@host:port` 或 `socks5://BASE64(user:password)@host:port`。IPv6 链接地址加方括号。不是订阅、插件或 YAML 导入。SS2022 仅单密钥。
-3. 再建入口：IPv4 仅 VLESS-REALITY，IPv6 可用两种协议。落地不限制地址族。选择本机直出或其他落地。REALITY 填可达、支持 TLS 1.3 的握手域名，握手端口 443。展开线路复制 sing-box 客户端出站 JSON。当前按公网 IP 直接绑定设计，未支持 NAT 地址转换。修改线路需删除重建，会生成新密钥。
+2. 「节点」默认展示全部节点，按服务器标签筛选后，新建节点会预选这台服务器。选择「直连」：REALITY 自动填 IPv4，SS2022 自动填 IPv6（仅支持 IPv6）。可手动修改。REALITY 填可达、支持 TLS 1.3 的握手域名，握手端口 443。地址取自对应 Agent 的默认路由源地址，不通过第三方查询公网 IP。旧 Agent 需更新才会上报，未获取到时手动填写。NAT 主机的本地地址可能不是公网地址。
+3. 新建「落地」仅支持 SS2022，默认 AES-128-GCM，可用 IPv4 或 IPv6。旧版已有 REALITY 落地仍保留。也可导入 `ss://BASE64URL(method:password)@host:port#name`、`socks5://user:password@host:port` 或 `socks5://BASE64(user:password)@host:port` 单节点链接。IPv6 链接地址加方括号。SS2022 仅单密钥。要中转，在直连节点点击「设置中转」，选择其他服务器的落地或导入的 URL；「调整中转 → 本机直出」恢复直连。改变落地不更换入口密钥，重载时会短暂断流。
 4. Agent 用 host 网络，按需在宿主机放行实际业务端口（VLESS TCP，SS2022 TCP/UDP）。建议落地只允许中转服务器来源。排错用 `docker logs --tail 50 sg-agent` 或 `docker logs --tail 50 sg-panel`。日志可能含敏感信息，分享前脱敏。
 
 ## 面板本机和在线状态

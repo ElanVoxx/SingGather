@@ -1,4 +1,5 @@
 import re
+from ipaddress import ip_address
 import agent
 from urllib.parse import urlsplit
 import json, os, secrets, sys, threading, time, hashlib
@@ -18,6 +19,7 @@ root.mkdir(exist_ok=True)
 store = root / "nodes.json"
 lock = threading.Lock()
 status = {}
+addresses = {}
 tickets = {}
 
 
@@ -93,6 +95,25 @@ def headers(r):
     return r
 
 
+def record_addresses(id, report):
+    valid = {}
+    for key, version in [("ipv4", 4), ("ipv6", 6)]:
+        try:
+            addr = ip_address(report.get(key, ""))
+        except ValueError:
+            continue
+        if addr.version == version and not (
+            addr.is_loopback
+            or addr.is_unspecified
+            or addr.is_multicast
+            or addr.is_link_local
+            or getattr(addr, "ipv4_mapped", None)
+            or "%" in str(addr)
+        ):
+            valid[key] = str(addr)
+    addresses[id] = valid
+
+
 def heartbeat(nodes, id, rev, error):
     cfg = config(nodes, id)
     desired = digest(json.dumps(cfg, sort_keys=True))
@@ -112,6 +133,7 @@ def sync():
         nodes = read()
         for id, n in nodes.items():
             if id != "local" and secrets.compare_digest(key, n.get("hash", "")):
+                record_addresses(id, request.form)
                 return heartbeat(
                     nodes, id, request.form.get("rev"), request.form.get("error")
                 )
@@ -122,6 +144,7 @@ def local_sync(rev, error):
     with lock:
         nodes = read()
         if "local" in nodes:
+            record_addresses("local", agent.addresses())
             return heartbeat(nodes, "local", rev, error)
 
 
@@ -142,6 +165,19 @@ def supervise_local():
 def change(nodes, f):
     op = f["op"]
     id = secrets.token_hex(8)
+    if op == "route":
+        entry = nodes[f["id"]]
+        target = f["target"]
+        if entry["role"] != "relay" or (
+            target
+            and (
+                nodes[target]["role"] != "exit"
+                or nodes[target].get("agent") == entry["agent"]
+            )
+        ):
+            raise ValueError("请选择其他服务器上的落地节点")
+        entry["target"] = target
+        return
     if op == "local":
         if "local" in nodes:
             raise ValueError("本机已启用")
@@ -153,6 +189,7 @@ def change(nodes, f):
             raise ValueError("请先删除引用它的线路")
         tickets.pop(id, None)
         status.pop(id, None)
+        addresses.pop(id, None)
         del nodes[id]
         return
     if op in ("agent", "reissue"):
@@ -222,7 +259,7 @@ def api_status():
         abort(403)
     with lock:
         states, seen = server_states(read())
-        return dict(states=states, seen=seen)
+        return dict(states=states, seen=seen, addresses=addresses)
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -270,6 +307,7 @@ def index():
             "index.html",
             nodes=nodes,
             states=states,
+            addresses=addresses,
             command=command,
             error=error,
             page=page,

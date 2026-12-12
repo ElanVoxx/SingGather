@@ -30,6 +30,33 @@ class Cases(unittest.TestCase):
         build(line(kind="shadowsocks", ip="2001:db8::1"))
         build(line(role="exit", kind="shadowsocks"))
 
+    def test_routing_and_addresses(self):
+        with self.assertRaises(ValueError):
+            build(line(role="exit"))
+        nodes = {
+            "a": dict(name="first", role="agent"),
+            "b": dict(name="second", role="agent"),
+        }
+        panel.change(nodes, line())
+        entry = list(nodes)[-1]
+        original = nodes[entry]["outbound"].copy()
+        panel.change(
+            nodes,
+            line(name="exit", agent="b", role="exit", kind="shadowsocks", method=""),
+        )
+        target = list(nodes)[-1]
+        self.assertEqual(nodes[target]["outbound"]["method"], "2022-blake3-aes-128-gcm")
+        panel.change(nodes, dict(op="route", id=entry, target=target))
+        self.assertEqual(len(config(nodes, "a")["route"]["rules"]), 1)
+        panel.change(nodes, dict(op="route", id=entry, target=""))
+        self.assertEqual(config(nodes, "a")["route"]["rules"], [])
+        self.assertEqual(nodes[entry]["outbound"], original)
+        with self.assertRaises(ValueError):
+            panel.change(nodes, dict(op="route", id=entry, target=entry))
+        with patch.object(panel, "addresses", {}):
+            panel.record_addresses("a", dict(ipv4="192.0.2.1", ipv6="::ffff:192.0.2.1"))
+            self.assertEqual(panel.addresses["a"], dict(ipv4="192.0.2.1"))
+
     def test_links(self):
         key = base64.b64encode(bytes(32)).decode()
         auth = base64.urlsafe_b64encode((AES + ":" + key).encode()).decode().rstrip("=")
@@ -51,7 +78,7 @@ class Cases(unittest.TestCase):
                     name="exit" + kind,
                     agent="b",
                     role="exit",
-                    kind=kind,
+                    kind="shadowsocks",
                     port=5000 + idx,
                 ),
             )

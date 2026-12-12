@@ -1,3 +1,4 @@
+import socket
 import hashlib, json, os, subprocess, time
 from pathlib import Path
 from urllib.request import Request, HTTPRedirectHandler, build_opener
@@ -29,6 +30,22 @@ def stop(p):
             p.wait()
 
 
+def addresses():
+    # Ask the kernel for the default source address without sending any data.
+    result = {}
+    for key, family, dest in [
+        ("ipv4", socket.AF_INET, "1.1.1.1"),
+        ("ipv6", socket.AF_INET6, "2606:4700:4700::1111"),
+    ]:
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.connect((dest, 53))
+                result[key] = sock.getsockname()[0]
+        except OSError:
+            pass
+    return result
+
+
 def remote_sync():
     url = os.environ["PANEL"].rstrip("/") + "/sync"
     if not url.startswith("https://"):
@@ -38,7 +55,7 @@ def remote_sync():
     def fetch(rev, error):
         req = Request(
             url,
-            urlencode(dict(rev=rev, error=error)).encode(),
+            urlencode(dict(rev=rev, error=error, **addresses())).encode(),
             headers={
                 "Authorization": os.environ["TOKEN"],
                 "User-Agent": "SingboxGather-Agent/1",
