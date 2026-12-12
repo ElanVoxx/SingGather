@@ -11,8 +11,6 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def start(path):
-    if not json.loads(path.read_bytes())["inbounds"]:
-        return None
     p = subprocess.Popen(["sing-box", "run", "-c", str(path)])
     time.sleep(1)
     if p.poll() is not None:
@@ -52,10 +50,10 @@ def remote_sync():
         raise SystemExit("HTTPS required")
     client = build_opener(NoRedirect)
 
-    def fetch(rev, error):
+    def fetch(rev, error, **report):
         req = Request(
             url,
-            urlencode(dict(rev=rev, error=error, **addresses())).encode(),
+            urlencode(dict(rev=rev, error=error, **report, **addresses())).encode(),
             headers={
                 "Authorization": os.environ["TOKEN"],
                 "User-Agent": "SingboxGather-Agent/1",
@@ -79,14 +77,27 @@ def main(local_sync=None):
     ready = Path("/tmp/sg-synced")
     if not local_sync:
         ready.unlink(missing_ok=True)
+    paused = directory / "paused"
+    version = (
+        subprocess.check_output(["sing-box", "version"], text=True, timeout=10)
+        .splitlines()[0]
+        .split()[-1]
+    )
     proc = None
     rev = error = ""
+    generation = None
     while True:
         try:
             if proc and proc.poll() is not None:
                 proc = None
                 rev, error = "", "crash"
-            if not local_sync and not proc and live.exists() and not rev:
+            if (
+                not local_sync
+                and not paused.exists()
+                and not proc
+                and live.exists()
+                and not rev
+            ):
                 try:
                     proc = start(live)
                     rev = hashlib.sha256(
@@ -94,33 +105,64 @@ def main(local_sync=None):
                             json.loads(live.read_bytes()), sort_keys=True
                         ).encode()
                     ).hexdigest()
-                    error = ""
-                except RuntimeError:
+                except (RuntimeError, ValueError):
                     error = "start"
-            result = fetch(rev, error)
+            state = (
+                "paused"
+                if paused.exists()
+                else "running" if proc else "failed" if error else "starting"
+            )
+            result = fetch(rev, error, core_state=state, version=version)
             if result is None:
                 stop(proc)
                 return
-            if rev != result["rev"]:
+            hold = result.get("paused", False)
+            requested = result.get("generation", 0)
+            if hold and not paused.exists():
+                paused.touch()
+                stop(proc)
+                proc = None
+                error = ""
+                continue
+            restart = not hold and (
+                not proc
+                or paused.exists()
+                or (generation is not None and requested != generation)
+            )
+            if rev != result["rev"] or restart:
                 error = "apply"
                 tmp.write_text(json.dumps(result["config"]))
                 subprocess.run(
                     ["sing-box", "check", "-c", str(tmp)], check=True, timeout=15
                 )
+                previous = bool(proc)
                 stop(proc)
                 proc = None
-                rev = ""
                 try:
-                    proc = start(tmp)
+                    if not hold:
+                        proc = start(tmp)
                     tmp.replace(live)
                 except Exception:
                     stop(proc)
-                    proc = start(live) if live.exists() else None
+                    proc = None
+                    if previous and live.exists():
+                        proc = start(live)
                     raise
+                if not hold:
+                    paused.unlink(missing_ok=True)
                 rev = result["rev"]
-                # Acknowledge the applied revision without waiting a polling cycle.
+                generation = requested
                 error = ""
+                print(
+                    (
+                        "sing-box: 配置已保存，保持暂停"
+                        if hold
+                        else "sing-box: 已启动并应用配置"
+                    ),
+                    flush=True,
+                )
                 continue
+            generation = requested
             if not local_sync and not ready.exists():
                 ready.touch()
                 print("Agent: 面板已确认心跳，配置已应用", flush=True)

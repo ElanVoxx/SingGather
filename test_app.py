@@ -163,19 +163,92 @@ class Cases(unittest.TestCase):
         import agent
         from contextlib import chdir
 
-        with tempfile.TemporaryDirectory() as d, chdir(d), patch.object(
-            agent.time, "sleep"
-        ):
+        with tempfile.TemporaryDirectory() as d, chdir(d):
             replies = []
 
-            def fetch(rev, error):
-                replies.append((rev, error))
+            def fetch(rev, error, **report):
+                replies.append((rev, error, report["core_state"]))
                 if len(replies) == 1:
                     return dict(rev="test", config=config({}, "local"))
 
             agent.main(fetch)
-            self.assertEqual(replies, [("", ""), ("test", "")])
+            self.assertEqual(replies, [("", "", "starting"), ("test", "", "running")])
             self.assertTrue(Path("data/local/live.json").exists())
+
+    def test_server_operations(self):
+        nodes = {}
+        panel.change(nodes, dict(op="local"))
+        panel.change(nodes, dict(op="rename", id="local", name="Primary"))
+        self.assertEqual(nodes["local"]["name"], "Primary")
+        panel.change(
+            nodes, line(agent="local", role="exit", kind="shadowsocks", dual="on")
+        )
+        entry = list(nodes)[-1]
+        self.assertTrue(nodes[entry]["dual"])
+        before = config(nodes, "local")
+        panel.change(nodes, dict(op="dual", id=entry))
+        self.assertFalse(nodes[entry]["dual"])
+        with patch.object(panel, "cores", {}), patch.object(panel, "status", {}):
+            for cmd, hold, generation in [
+                ("pause", True, 0),
+                ("resume", False, 0),
+                ("restart", False, 1),
+            ]:
+                panel.heartbeat(
+                    nodes, "local", "", "", dict(core_state="running", version="1.14.9")
+                )
+                panel.change(nodes, dict(op="control", id="local", cmd=cmd))
+                r = panel.heartbeat(
+                    nodes, "local", "", "", dict(core_state="running", version="1.14.9")
+                )
+                self.assertEqual((r["paused"], r["generation"]), (hold, generation))
+                self.assertEqual(before, r["config"])
+
+    def test_agent_lifecycle(self):
+        import agent
+        from contextlib import chdir
+        from unittest.mock import Mock
+
+        events = []
+        process = Mock()
+        process.poll.return_value = None
+
+        def fetch(rev, error, **report):
+            events.append(report["core_state"])
+            i = len(events)
+            if i > 6:
+                return None
+            return dict(
+                rev="a" if i < 4 else "b",
+                config=config({}, "local"),
+                paused=i in (3, 4),
+                generation=int(i >= 6),
+            )
+
+        with tempfile.TemporaryDirectory() as d, chdir(d), patch.object(
+            agent.time, "sleep"
+        ), patch.object(
+            agent.subprocess, "check_output", return_value="sing-box version 1.14.9"
+        ), patch.object(
+            agent.subprocess, "run"
+        ), patch.object(
+            agent, "start", return_value=process
+        ) as start:
+            agent.main(fetch)
+            self.assertEqual(
+                events,
+                [
+                    "starting",
+                    "running",
+                    "running",
+                    "paused",
+                    "paused",
+                    "running",
+                    "running",
+                ],
+            )
+            self.assertEqual(start.call_count, 3)
+            self.assertEqual(process.terminate.call_count, 3)
 
     def test_local_agent(self):
         panel.app.config.update(TESTING=True, SECRET_KEY="test")

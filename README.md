@@ -1,6 +1,6 @@
 # SingboxGather
 
-单管理员、单面板、多 Linux VPS。每台 VPS 一个 Agent，管理独立的 sing-box 进程，不修改宿主机已有的配置或 systemd 服务。支持同一台机器上多个入站分别直出或指定一个落地。不含计费、订阅服务或 SSH 终端。
+单管理员、单面板、多 Linux VPS。每台 VPS 一个 Agent，管理独立的 sing-box 进程。首次安装远程 Agent 时会检查宿主机已有的 sing-box，确认迁移后会替换旧服务。支持同一台机器上多个入站分别直出或指定一个落地。不含计费、订阅服务或 SSH 终端。
 
 ## Debian 13 快速安装
 
@@ -39,6 +39,13 @@ sync.example.com {
 2. 「节点」默认展示全部节点，按服务器标签筛选后，新建节点会预选这台服务器。选择「直连」：REALITY 自动填 IPv4，SS2022 自动填 IPv6（仅支持 IPv6）。可手动修改。REALITY 填可达、支持 TLS 1.3 的握手域名，握手端口 443。地址取自对应 Agent 的默认路由源地址，不通过第三方查询公网 IP。旧 Agent 需更新才会上报，未获取到时手动填写。NAT 主机的本地地址可能不是公网地址。
 3. 新建「落地」仅支持 SS2022，默认 AES-128-GCM，可用 IPv4 或 IPv6。旧版已有 REALITY 落地仍保留。也可导入 `ss://BASE64URL(method:password)@host:port#name`、`socks5://user:password@host:port` 或 `socks5://BASE64(user:password)@host:port` 单节点链接。IPv6 链接地址加方括号。SS2022 仅单密钥。要中转，在直连节点点击「设置中转」，选择其他服务器的落地或导入的 URL；「调整中转 → 本机直出」恢复直连。改变落地不更换入口密钥，重载时会短暂断流。
 4. Agent 用 host 网络，按需在宿主机放行实际业务端口（VLESS TCP，SS2022 TCP/UDP）。建议落地只允许中转服务器来源。排错用 `docker logs --tail 50 sg-agent` 或 `docker logs --tail 50 sg-panel`。日志可能含敏感信息，分享前脱敏。
+
+## sing-box 服务与迁移
+
+- 使用最新安装脚本安装或更新时拉取 `ghcr.io/sagernet/sing-box:latest`，验证版本并将核心只读挂载到对应容器。Dockerfile 内置固定版本用于构建测试。容器使用 `--restart always`。已启用的本机和远端默认随 Docker 启动，包含尚未添加入站的空配置。
+- **首次安装独立 Agent** 检查 Debian 软件包、标准二进制及 systemd 单元。检测到旧安装时，输入 `MIGRATE` 才会接管。先在 `/root/sg-backup-*` 备份标准路径并停止旧服务，首次确认新 Agent 同步后再清理旧安装；旧节点不会自动导入。旧服务会中断，请在维护窗口操作并另行备份自定义文件。同步失败时尝试恢复原先运行中的 systemd 服务。其他 sing-box Docker 容器和非标准安装需自行迁移。普通更新、面板安装或启用内置 Agent 不执行旧服务清理。
+- 服务器页显示 Agent 同步、sing-box 进程和版本。暂停仅停止该服务器核心，Agent 仍同步配置；暂停会跨重启保留。启动或重启会恢复运行。操作在下次心跳生效。新增或修改有效配置时先检查再重启对应核心，暂停期间只检查并保存。旧 Agent 请先更新。
+- 本机可在服务器列表改名。自建落地可额外标记「可直连」，仅用于区分用途，不自动开放端口或验证可达性。URL 节点仍只作为落地。
 
 ## 排序、分享与同步
 

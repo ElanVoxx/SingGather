@@ -2,6 +2,32 @@
 set -euo pipefail
 umask 077
 generated=
+# Use the official stable image as a binary source, not a second daemon.
+core_args=()
+prepare_core(){
+  local source=ghcr.io/sagernet/sing-box:latest cid tmp version
+  docker pull "$source"
+  cid=$(docker create "$source" version)
+  tmp=$(mktemp "$dir/.sb.XXXXXX")
+  if ! docker cp "$cid:/usr/local/bin/sing-box" "$tmp"; then
+    docker rm "$cid" >/dev/null; rm -f -- "$tmp"; return 1
+  fi
+  docker rm "$cid" >/dev/null
+  chmod 755 "$tmp"
+  version=$(docker run --rm -v "$tmp:/usr/local/bin/sing-box:ro" "$image" sing-box version | awk 'NR==1{print $3}')
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '未取得官方稳定版本'; return 1; }
+  mv -f -- "$tmp" "$dir/sing-box-$version"
+  core_args=(-v "$dir/sing-box-$version:/usr/local/bin/sing-box:ro")
+  echo "官方 sing-box $version 已就绪"
+}
+
+if [[ ${1:-} == --verify-core ]]; then
+  dir=$(mktemp -d)
+  image=sg
+  prepare_core
+  docker run --rm "${core_args[@]}" "$image" python -m unittest test_app.Cases.test_local_apply test_app.Cases.test_routes
+  exit 0
+fi
 [[ $EUID == 0 ]] || { echo '请使用 root'; exit 1; }
 if [[ ${1:-} == --enroll ]]; then
   role=2
@@ -22,7 +48,11 @@ dir=/opt/singboxgather/$service
 image=singboxgather:local
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ ${1:-} != --enroll ]]; then
-echo '1 完整安装   2 更新   3 完整卸载   4 重置管理密码'
+if [[ $role == 1 ]]; then
+  echo '1 完整安装   2 更新   3 完整卸载   4 重置管理密码'
+else
+  echo '1 完整安装   2 更新   3 完整卸载'
+fi
 read -rp '选择操作 [1，0 返回]: ' op
 op=${op:-1}
 if [[ $op == 0 ]]; then exec bash "$0"; fi
@@ -40,7 +70,62 @@ build(){
   else
     docker build --pull -t "$image" "$src"
   fi
+  if command -v systemctl >/dev/null && systemctl cat docker.service >/dev/null 2>&1; then
+    systemctl enable docker.service
+  fi
 }
+
+pkg='' unit='' bin='' backup='' was_active=0
+migrate_host(){
+  local existing confirm path
+  existing=$(docker ps -a --format '{{.Names}} {{.Image}}' | awk '$1=="sing-box" || $2 ~ /(^|\/)sing-box([:@]|$)/')
+  if [[ -n $existing ]]; then
+    printf '检测到其他 sing-box 容器，请先备份并手动迁移，未移除：\n%s\n' "$existing"
+    return 1
+  fi
+  if command -v dpkg-query >/dev/null; then
+    for path in sing-box sing-box-beta; do
+      if [[ $(dpkg-query -W -f='${Status}' "$path" 2>/dev/null || true) == 'install ok installed' ]]; then pkg=$path; break; fi
+    done
+  fi
+  if command -v systemctl >/dev/null; then
+    unit=$(systemctl show sing-box.service -p FragmentPath --value 2>/dev/null || true)
+  fi
+  bin=$(command -v sing-box || true)
+  if [[ -n $bin && -z $unit ]] && command -v pgrep >/dev/null && pgrep -x sing-box >/dev/null; then
+    echo '检测到非标准运行中的 sing-box，请先手动停止并备份'; return 1
+  fi
+  if [[ -z $bin && -z $unit && -z $pkg ]]; then echo '未检测到宿主机 sing-box'; return; fi
+  printf '检测到已有 sing-box：包=%s 服务=%s 程序=%s\n' "$pkg" "$unit" "$bin"
+  case $bin in ''|/usr/bin/sing-box|/usr/local/bin/sing-box) ;; *) echo '非标准安装，请先手动迁移'; return 1;; esac
+  case $unit in ''|/etc/systemd/system/sing-box.service|/lib/systemd/system/sing-box.service|/usr/lib/systemd/system/sing-box.service) ;; *) echo '自定义服务，请先手动迁移'; return 1;; esac
+  if [[ -z $pkg && -n $bin ]] && ! "$bin" version | grep -q '^sing-box version '; then echo '无法确认程序来源'; return 1; fi
+  echo '将备份标准配置并卸载旧服务，现有连接会中断。旧线路不会自动导入。'
+  read -rp '确认接管请输入 MIGRATE，其他输入取消: ' confirm </dev/tty
+  [[ $confirm == MIGRATE ]] || { echo '已取消，未更改旧服务'; return 1; }
+  backup=$(mktemp -d /root/sg-backup-XXXXXXXX)
+  echo "旧配置备份：$backup"
+  for path in /etc/sing-box /var/lib/sing-box /etc/systemd/system/sing-box.service.d "$unit" "$bin"; do
+    if [[ -n $path && -e $path ]]; then cp -a --parents -- "$path" "$backup/"; fi
+  done
+  if [[ -n $unit ]] && systemctl is-active --quiet sing-box.service; then
+    systemctl stop sing-box.service
+    was_active=1
+  fi
+}
+finish_migration(){
+  local path
+  [[ -n $backup ]] || return 0
+  if [[ -n $unit ]]; then systemctl disable sing-box.service; fi
+  if [[ -n $pkg ]]; then dpkg --purge "$pkg"; fi
+  if [[ -n $bin && -e $bin ]]; then mv -- "$bin" "$backup/original-binary"; fi
+  if [[ -n $unit && -e $unit ]]; then mv -- "$unit" "$backup/original-unit"; fi
+  for path in /etc/sing-box /var/lib/sing-box /etc/systemd/system/sing-box.service.d; do
+    if [[ -e $path ]]; then mv -- "$path" "$backup/remaining-${path//\//_}"; fi
+  done
+  if [[ -n $unit ]]; then systemctl daemon-reload; fi
+}
+
 password(){
   read -rsp '新管理密码 (至少 12 位，回车随机生成): ' pass; echo
   if [[ -z $pass ]]; then
@@ -53,7 +138,7 @@ password(){
   printf '%s\n' "$pass" | docker run --rm -i -v "$dir:/app/data" "$1" python panel.py password
 }
 launch(){
-  docker run -d --name "$1" --restart unless-stopped --network host --security-opt no-new-privileges --cap-drop ALL --cap-add NET_BIND_SERVICE --env-file "$dir/settings" -v "$dir:/app/data" "$image" python "$service.py" || return 1
+  docker run -d --name "$1" --restart always "${core_args[@]}" --network host --security-opt no-new-privileges --cap-drop ALL --cap-add NET_BIND_SERVICE --env-file "$dir/settings" -v "$dir:/app/data" "$image" python "$service.py" || return 1
   sleep 3
   [[ $(docker inspect -f '{{.State.Running}}:{{.RestartCount}}' "$1") == true:0 ]] || return 1
   if [[ $service == agent ]]; then
@@ -75,6 +160,7 @@ case $op in
     [[ ! -f $dir/settings ]] || { echo '已安装，请使用更新'; exit 1; }
     build
     install -d -m700 "$dir"
+    prepare_core
     if [[ $role == 1 ]]; then
       read -rp '本机面板端口 [8090]: ' port
       port=${port:-8090}
@@ -88,13 +174,28 @@ case $op in
       read -rsp 'Agent 令牌: ' token; echo
       fi
       [[ $panel == https://* && $token =~ ^[A-Za-z0-9_-]{43}$ ]] || exit 1
-      printf 'PANEL=%s\nTOKEN=%s\n' "$panel" "$token" > "$dir/settings"
     fi
-    launch "$name";;
+    if [[ $role == 2 ]]; then
+      migrate_host
+      printf 'PANEL=%s\nTOKEN=%s\n' "$panel" "$token" > "$dir/settings"
+      if ! launch "$name"; then
+        if [[ $was_active == 1 ]]; then
+          docker update --restart=no "$name" || true
+          docker stop "$name" || true
+          systemctl start sing-box.service
+          echo '同步失败，已尝试恢复原服务，请检查 sg-agent 日志。'
+        fi
+        exit 1
+      fi
+      finish_migration
+    else
+      launch "$name"
+    fi;;
   2)
     docker inspect "$name" >/dev/null
     if [[ -d $src/.git ]]; then git -C "$src" pull --ff-only; fi
     build
+    prepare_core
     docker stop "$name"
     docker rename "$name" "$name-old"
     if launch "$name"; then docker rm "$name-old"; else

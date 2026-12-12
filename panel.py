@@ -20,6 +20,7 @@ store = root / "nodes.json"
 lock = threading.Lock()
 status = {}
 addresses = {}
+cores = {}
 tickets = {}
 
 
@@ -114,7 +115,13 @@ def record_addresses(id, report):
     addresses[id] = valid
 
 
-def heartbeat(nodes, id, rev, error):
+def heartbeat(nodes, id, rev, error, report=None):
+    report = report or {}
+    state = report.get("core_state")
+    if state in ("paused", "running", "failed", "starting"):
+        cores[id] = dict(state=state, version=report.get("version", "")[:48])
+    else:
+        cores.pop(id, None)
     cfg = config(nodes, id)
     desired = digest(json.dumps(cfg, sort_keys=True))
     state = "已同步" if rev == desired else "等待应用"
@@ -123,7 +130,12 @@ def heartbeat(nodes, id, rev, error):
             "应用失败，查看面板日志" if id == "local" else "应用失败，查看 Agent 日志"
         )
     status[id] = (time.time(), state, desired)
-    return dict(config=cfg, rev=desired)
+    return dict(
+        config=cfg,
+        rev=desired,
+        paused=nodes[id].get("paused", False),
+        generation=nodes[id].get("generation", 0),
+    )
 
 
 @app.post("/sync")
@@ -135,17 +147,21 @@ def sync():
             if id != "local" and secrets.compare_digest(key, n.get("hash", "")):
                 record_addresses(id, request.form)
                 return heartbeat(
-                    nodes, id, request.form.get("rev"), request.form.get("error")
+                    nodes,
+                    id,
+                    request.form.get("rev"),
+                    request.form.get("error"),
+                    request.form,
                 )
     abort(403)
 
 
-def local_sync(rev, error):
+def local_sync(rev, error, **report):
     with lock:
         nodes = read()
         if "local" in nodes:
             record_addresses("local", agent.addresses())
-            return heartbeat(nodes, "local", rev, error)
+            return heartbeat(nodes, "local", rev, error, report)
 
 
 def supervise_local():
@@ -155,7 +171,7 @@ def supervise_local():
                 enabled = "local" in read()
             if enabled:
                 agent.main(local_sync)
-                for name in ("live.json", "new.json"):
+                for name in ("live.json", "new.json", "paused"):
                     (root / "local" / name).unlink(missing_ok=True)
         except Exception:
             app.logger.exception("本机 Agent 异常")
@@ -165,6 +181,38 @@ def supervise_local():
 def change(nodes, f):
     op = f["op"]
     id = secrets.token_hex(8)
+    if op == "dual":
+        n = nodes[f["id"]]
+        if n["role"] != "exit" or not n.get("agent"):
+            raise ValueError("仅自建落地可标记")
+        n["dual"] = not n.get("dual", False)
+        return
+    if op == "control":
+        id = f["id"]
+        n = nodes[id]
+        cmd = f["cmd"]
+        if (
+            n["role"] != "agent"
+            or cmd not in ("pause", "resume", "restart")
+            or id not in cores
+        ):
+            raise ValueError("请先更新 Agent 并等待心跳")
+        n["paused"] = cmd == "pause"
+        if cmd == "restart":
+            n["generation"] = n.get("generation", 0) + 1
+        return
+    if op == "rename":
+        id = f["id"]
+        name = f["name"].strip()
+        if (
+            nodes[id]["role"] != "agent"
+            or not 0 < len(name) <= 60
+            or (id != "local" and name == "面板本机")
+            or any(i != id and n["name"] == name for i, n in nodes.items())
+        ):
+            raise ValueError("服务器名称为空、过长或重复")
+        nodes[id]["name"] = name
+        return
     if op == "route":
         entry = nodes[f["id"]]
         target = f["target"]
@@ -190,6 +238,7 @@ def change(nodes, f):
         tickets.pop(id, None)
         status.pop(id, None)
         addresses.pop(id, None)
+        cores.pop(id, None)
         del nodes[id]
         return
     if op in ("agent", "reissue"):
@@ -231,7 +280,13 @@ def change(nodes, f):
     ):
         raise ValueError("监听地址和端口重复")
     nodes[id] = dict(
-        name=name, role=f["role"], agent=agent, target=target, inbound=i, outbound=o
+        name=name,
+        role=f["role"],
+        agent=agent,
+        target=target,
+        inbound=i,
+        outbound=o,
+        dual=f["role"] == "exit" and f.get("dual") == "on",
     )
 
 
@@ -290,7 +345,7 @@ def api_status():
         abort(403)
     with lock:
         states, seen = server_states(read())
-        return dict(states=states, seen=seen, addresses=addresses)
+        return dict(states=states, seen=seen, addresses=addresses, cores=cores)
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -339,6 +394,7 @@ def index():
             nodes={i: nodes[i] for i in display_order(nodes)},
             states={i: states[i] for i in display_order(nodes) if i in states},
             share_url=share_url,
+            cores=cores,
             addresses=addresses,
             command=command,
             error=error,
