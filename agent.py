@@ -57,7 +57,7 @@ def main(local_sync=None):
     os.umask(0o077)
     fetch = local_sync or remote_sync()
     directory = Path("data/local" if local_sync else "data")
-    directory.mkdir(exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     live, tmp = directory / "live.json", directory / "new.json"
     ready = Path("/tmp/sg-synced")
     if not local_sync:
