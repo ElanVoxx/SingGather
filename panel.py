@@ -3,11 +3,13 @@ import json
 import os
 import re
 import secrets
+import socket
 import sys
 import threading
 import time
 from collections import Counter, deque
 from functools import lru_cache
+from http.client import HTTPConnection
 from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -31,7 +33,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="0.1.0-beta.3",
+    APP_VERSION="0.1.0-beta.4",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -133,7 +135,28 @@ def install():
     abort(403)
 
 
+def store_request(method, data=None):
+    # The private Go control process owns the PostgreSQL connection.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(8)
+        sock.connect(os.environ["SG_STORE_SOCKET"])
+        conn = HTTPConnection("store")
+        conn.sock = sock
+        try:
+            conn.request(method, "/", body=data)
+            response = conn.getresponse()
+            if response.status not in (200, 204):
+                raise RuntimeError("PostgreSQL storage unavailable")
+            return response.read()
+        finally:
+            conn.close()
+
+
 def save(path, data):
+    if path == store and os.environ.get("SG_STORE_SOCKET"):
+        store_request("PUT", json.dumps(data).encode())
+        _snapshot.cache_clear()
+        return
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data), encoding="utf8")
     tmp.replace(path)
@@ -142,6 +165,8 @@ def save(path, data):
 
 
 def read():
+    if os.environ.get("SG_STORE_SOCKET"):
+        return json.loads(store_request("GET"))
     return json.loads(store.read_text()) if store.exists() else {}
 
 
@@ -164,6 +189,8 @@ def _snapshot(path, stamp):
 
 
 def snapshot():
+    if os.environ.get("SG_STORE_SOCKET"):
+        return _snapshot(store, "postgres")
     try:
         st = store.stat()
         stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
@@ -224,7 +251,15 @@ def heartbeat(nodes, id, rev, error, report=None):
     report = report or {}
     state = report.get("core_state")
     if state in ("paused", "running", "failed", "starting"):
-        cores[id] = dict(state=state, version=report.get("version", "")[:48])
+        cores[id] = dict(
+            state=state,
+            version=report.get("version", "")[:48],
+            runtime=(
+                "内置"
+                if id == "local"
+                else "Go · WSS" if report.get("runtime") == "go" else "旧版 · HTTP"
+            ),
+        )
     else:
         cores.pop(id, None)
     legacy = id != "local" and report.get("direct_resolver") != "1"
@@ -791,4 +826,7 @@ if __name__ == "__main__":
 
         app.config.update(json.loads(auth.read_text()))
         threading.Thread(target=supervise_local, daemon=True).start()
-        serve(app, host="127.0.0.1", port=int(os.getenv("PORT", "8090")))
+        if os.environ.get("SG_WORKER_SOCKET"):
+            serve(app, unix_socket=os.environ["SG_WORKER_SOCKET"])
+        else:
+            serve(app, host="127.0.0.1", port=int(os.getenv("PORT", "8090")))

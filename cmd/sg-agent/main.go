@@ -1,0 +1,313 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/gorilla/websocket"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const core = "/opt/singboxgather/native/bin/sing-box"
+const live = "live.json"
+const candidate = "new.json"
+const ready = "/run/sg-agent/ready"
+
+type tail struct {
+	sync.Mutex
+	text string
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.Lock()
+	defer t.Unlock()
+	t.text += string(p)
+	if len(t.text) > 8192 {
+		t.text = t.text[len(t.text)-8192:]
+	}
+	return os.Stderr.Write(p)
+}
+func (t *tail) reason() string {
+	t.Lock()
+	defer t.Unlock()
+	for p, r := range map[string]string{"address already in use": "port_busy", "cannot assign requested address": "bad_ip", "permission denied": "permission", "unknown field": "unknown_field", "invalid key": "invalid_key", "no such host": "dns"} {
+		if strings.Contains(strings.ToLower(t.text), p) {
+			return r
+		}
+	}
+	return "start"
+}
+
+type engine struct {
+	proc      *exec.Cmd
+	done      chan error
+	rev       string
+	gen       int
+	paused    bool
+	failure   string
+	failedRev string
+	failedGen int
+	version   string
+	binary    string
+}
+
+func (e *engine) stop() {
+	if e.proc == nil {
+		return
+	}
+	e.proc.Process.Signal(os.Interrupt)
+	select {
+	case <-e.done:
+	case <-time.After(6 * time.Second):
+		e.proc.Process.Kill()
+		<-e.done
+	}
+	e.proc = nil
+}
+func (e *engine) start(path string) string {
+	t := &tail{}
+	p := exec.Command(e.binary, "run", "-c", path)
+	p.Stderr = t
+	p.Stdout = os.Stdout
+	p.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	if err := p.Start(); err != nil {
+		return "start"
+	}
+	done := make(chan error, 1)
+	go func() { done <- p.Wait() }()
+	select {
+	case <-done:
+		return t.reason()
+	case <-time.After(time.Second):
+		e.proc = p
+		e.done = done
+		return ""
+	}
+}
+func write(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+func (e *engine) restore() {
+	_, err := os.Stat("paused")
+	e.paused = err == nil
+	e.gen = -1
+	data, err := os.ReadFile(live)
+	if err != nil {
+		return
+	}
+	var cfg object
+	if json.Unmarshal(data, &cfg) != nil || !allowed(cfg, configShape) {
+		log.Print("invalid saved config")
+		return
+	}
+	var state struct {
+		Rev  string
+		Gen  int
+		Hash string
+	}
+	meta, _ := os.ReadFile("state.json")
+	if json.Unmarshal(meta, &state) == nil && state.Hash == checksum(data) {
+		e.rev = state.Rev
+		e.gen = state.Gen
+	}
+	if !e.paused {
+		e.failure = e.start(live)
+		if e.failure != "" {
+			e.rev = ""
+		}
+	}
+}
+func (e *engine) apply(d desired) string {
+	hold := *d.Paused
+	if hold && !e.paused {
+		if write("paused", nil) != nil {
+			return "io"
+		}
+		e.stop()
+		e.paused = true
+	}
+	if write(candidate, d.Config) != nil {
+		return "io"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	check := exec.CommandContext(ctx, e.binary, "check", "-c", candidate)
+	check.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	check.Stderr = os.Stderr
+	if check.Run() != nil {
+		return "check"
+	}
+	previous := e.proc != nil
+	e.stop()
+	fallback := func() {
+		e.stop()
+		if previous && e.start(live) != "" {
+			e.rev = ""
+		}
+	}
+	if !hold {
+		if why := e.start(candidate); why != "" {
+			fallback()
+			return why
+		}
+	}
+	if os.Rename(candidate, live) != nil {
+		fallback()
+		return "io"
+	}
+	if !hold && e.paused {
+		if os.Remove("paused") != nil {
+			e.stop()
+			return "io"
+		}
+	}
+	e.paused = hold
+	e.rev = d.Rev
+	e.gen = *d.Generation
+	meta, _ := json.Marshal(map[string]any{"Rev": e.rev, "Gen": e.gen, "Hash": checksum(d.Config)})
+	if write("state.json", meta) != nil {
+		log.Print("cannot persist revision")
+	}
+	return ""
+}
+func (e *engine) report() url.Values {
+	state := "starting"
+	if e.proc != nil {
+		state = "running"
+	} else if e.paused {
+		state = "paused"
+	} else if e.failure != "" {
+		state = "failed"
+	}
+	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}}
+	if e.failure != "" {
+		f.Set("error", "apply")
+		f.Set("reason", e.failure)
+		if e.failedRev != "" {
+			f.Set("failed_rev", e.failedRev)
+			f.Set("failed_generation", fmt.Sprint(e.failedGen))
+		}
+	}
+	for k, a := range map[string]string{"ipv4": "1.1.1.1:53", "ipv6": "[2606:4700:4700::1111]:53"} {
+		if c, err := net.DialTimeout("udp", a, time.Second); err == nil {
+			f.Set(k, c.LocalAddr().(*net.UDPAddr).IP.String())
+			c.Close()
+		}
+	}
+	return f
+}
+func (e *engine) step(data []byte) bool {
+	if string(data) == "{}" {
+		return false
+	}
+	d, err := validate(data)
+	if err != nil {
+		log.Print(err)
+		e.failure = "check"
+		return false
+	}
+	if e.failedRev == d.Rev && e.failedGen == *d.Generation && e.paused == *d.Paused && (e.proc != nil || e.paused) {
+		return false
+	}
+	if e.rev == d.Rev && e.gen == *d.Generation && e.paused == *d.Paused && (e.proc != nil || e.paused) {
+		e.failure = ""
+		e.failedRev = ""
+		return false
+	}
+	e.failure = e.apply(d)
+	if e.failure != "" {
+		e.failedRev = d.Rev
+		e.failedGen = *d.Generation
+		log.Print("apply: ", e.failure)
+		return false
+	}
+	e.failedRev = ""
+	log.Print("configuration applied")
+	return true
+}
+func main() {
+	u, err := url.Parse(os.Getenv("PANEL"))
+	token := os.Getenv("TOKEN")
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || len(token) != 43 {
+		log.Fatal("invalid enrollment")
+	}
+	u.Scheme = "wss"
+	u.Path = "/agent/ws"
+	u.RawQuery = ""
+	u.Fragment = ""
+	v, err := exec.Command(core, "version").Output()
+	if err != nil || len(strings.Fields(string(v))) < 3 {
+		log.Fatal("missing sing-box")
+	}
+	e := engine{binary: core, version: strings.Fields(string(v))[2]}
+	e.restore()
+	defer e.stop()
+	os.Remove(ready)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	var c *websocket.Conn
+	for ctx.Err() == nil {
+		if e.proc != nil {
+			select {
+			case <-e.done:
+				e.proc = nil
+				e.failure = "crash"
+				e.failedRev = ""
+				if e.start(live) != "" {
+					e.rev = ""
+					log.Print("core restart failed")
+				}
+			default:
+			}
+		}
+		if c == nil {
+			dial := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+			c, _, err = dial.DialContext(ctx, u.String(), http.Header{"Authorization": {token}})
+			if err != nil {
+				log.Print("WSS: ", err)
+			}
+		}
+		if c != nil {
+			c.SetReadLimit(4 << 20)
+			c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			err = c.WriteMessage(websocket.TextMessage, []byte(e.report().Encode()))
+			var data []byte
+			if err == nil {
+				c.SetReadDeadline(time.Now().Add(15 * time.Second))
+				_, data, err = c.ReadMessage()
+			}
+			if err != nil {
+				log.Print("sync: ", err)
+				c.Close()
+				c = nil
+			} else if e.step(data) {
+				continue
+			} else if e.failure == "" && (e.proc != nil || e.paused) {
+				if _, err := os.Stat(ready); os.IsNotExist(err) {
+					if write(ready, nil) == nil {
+						log.Print("sync confirmed")
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+	}
+}

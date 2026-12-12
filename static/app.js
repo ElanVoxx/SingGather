@@ -151,6 +151,8 @@ function paintCores(states, cores) {
     } [state] || '需更新 Agent');
     badge.className = 'badge ' + (offline ? 'gray' : state === 'running' ? '' : 'warn');
     el.querySelector('small').textContent = info?.version || '';
+    const runtime=el.closest('tr').querySelector('[data-runtime]');
+    if(runtime)runtime.textContent=info?.runtime || '等待接入';
     for (const b of el.querySelectorAll('form button')) {
       b.disabled = offline || !info;
       if (b.value !== 'restart') {

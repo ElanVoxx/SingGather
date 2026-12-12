@@ -88,7 +88,7 @@ if [[ ${1:-} != --enroll ]]; then
   if [[ $role == 1 ]]; then
     echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 仅更新 sing-box'
   else
-    echo '1 完整安装   2 更新 Agent   3 完整卸载   5 仅更新 sing-box'
+    echo '1 接入说明   2 更新原生 Agent   3 卸载原生 Agent   5 仅更新 sing-box   6 迁移旧 Docker Agent'
   fi
   read -rp '选择操作 [1，0 返回]: ' op
   op=${op:-1}
@@ -119,7 +119,10 @@ build(){
 pkg='' unit='' bin='' backup='' was_active=0
 migrate_host(){
   local existing confirm path
-  existing=$(docker ps -a --format '{{.Names}} {{.Image}}' | awk '$1=="sing-box" || $2 ~ /(^|\/)sing-box([:@]|$)/')
+  existing=''
+  if command -v docker >/dev/null; then
+    existing=$(docker ps -a --format '{{.Names}} {{.Image}}' | awk '$1=="sing-box" || $2 ~ /(^|\/)sing-box([:@]|$)/')
+  fi
   if [[ -n $existing ]]; then
     printf '检测到其他 sing-box 容器，请先备份并手动迁移，未移除：\n%s\n' "$existing"
     return 1
@@ -167,6 +170,206 @@ finish_migration(){
   if [[ -n $unit ]]; then systemctl daemon-reload; fi
 }
 
+# The native Agent runs sing-box as an unprivileged child. No Docker socket,
+# package installation, remote update endpoint, or root service commands.
+native_agent(){
+  local home=/opt/singboxgather/native service=sg-agent.service unitfile=/etc/systemd/system/sg-agent.service
+  local legacy=/opt/singboxgather/agent arch stage mode=$op
+  [[ -d /run/systemd/system ]] || { echo '原生 Agent 需要 systemd（推荐 Debian 13）'; return 1; }
+  [[ ! -L /opt/singboxgather && ! -L $home && ! -L $unitfile ]] || return 1
+  if [[ -e $unitfile ]] && ! grep -q '^# SingboxGather native$' "$unitfile"; then echo '已存在其他同名服务，未修改'; return 1; fi
+  if [[ $mode == 3 ]]; then
+    [[ -f $unitfile ]] || { echo '未安装原生 Agent'; return 1; }
+    read -rp '永久移除原生 Agent、专用核心及本机配置？输入 DELETE: ' yes
+    [[ $yes == DELETE ]] || return 1
+    systemctl disable --now "$service"
+    rm -f -- "$unitfile"
+    systemctl daemon-reload
+    rm -rf -- /opt/singboxgather/native /var/lib/sg-agent
+    echo '已移除原生 Agent，未修改 Docker 或其他服务';return
+  fi
+  case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) echo '不支持的架构';return 1;; esac
+  for tool in curl sha256sum tar; do command -v "$tool" >/dev/null || { echo "请先安装 $tool";return 1; };done
+  stage=$(mktemp -d)
+  # Use a global for the EXIT trap, even after this function returns.
+  SG_STAGE=$stage
+  trap 'rm -rf -- "${SG_STAGE:?}"' EXIT
+  if [[ $mode == 2 || $mode == 5 ]]; then
+    [[ -f $unitfile && -f $home/settings ]] || { echo '尚未安装原生 Agent；旧 Docker Agent 请选择 6 迁移'; return 1; }
+    local file=sg-agent
+    if [[ $mode == 5 ]]; then
+      file=sing-box
+      read -rp '指定稳定版号（如 1.14.9，回车取消）：' target
+      [[ -n $target ]] || return 0
+      [[ $target =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+      fetch_native_core "$target"
+      if [[ -f /var/lib/sg-agent/live.json ]]; then
+        install -m755 "$stage/sing-box" "$home/bin/sg-check"
+        runuser -u sg-agent -- "$home/bin/sg-check" check -c /var/lib/sg-agent/live.json
+        rm -f -- "$home/bin/sg-check"
+      fi
+    else fetch_native_agent;fi
+    install -m755 "$stage/$file" "$home/bin/$file.next"
+    cp -p "$home/bin/$file" "$home/bin/$file.prev"
+    mv -f "$home/bin/$file.next" "$home/bin/$file"
+    if systemctl restart "$service" && wait_native; then echo '更新成功';return;fi
+    mv -f "$home/bin/$file.prev" "$home/bin/$file"
+    systemctl restart "$service"; echo '未确认同步，已回退原程序';return 1
+  fi
+  [[ $mode == 1 || $mode == 6 ]] || return 1
+  [[ ! -e $unitfile && ! -e $home && ! -e /var/lib/sg-agent ]] || { echo '已有原生安装或残留目录，请检查后重试';return 1; }
+  if [[ $mode == 6 ]]; then
+    [[ -f $legacy/settings ]] && docker inspect sg-agent >/dev/null || { echo '未找到旧 Docker Agent'; return 1; }
+    [[ $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' sg-agent) == "$legacy" ]] || { echo '非标准挂载，停止迁移';return 1; }
+    read -rp '将保留旧容器和原配置，切换时短暂断流。输入 MIGRATE: ' yes
+    [[ $yes == MIGRATE ]] || return 1
+    panel=$(sed -n 's/^PANEL=//p' "$legacy/settings")
+    token=$(sed -n 's/^TOKEN=//p' "$legacy/settings")
+    [[ $panel == https://* && $token =~ ^[A-Za-z0-9_-]{43}$ ]] || return 1
+    local original
+    original=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' sg-agent)
+    local current
+    current=$(docker exec sg-agent sing-box version | awk 'NR==1{print $3}')
+    [[ $current =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    fetch_native_core "$current"
+  else
+    [[ ! -f $legacy/settings ]] || { echo '检测到 Docker Agent，请选择 6 迁移';return 1; }
+    [[ -n ${ticket:-} ]] || { echo '首次安装请使用面板生成的接入命令。';return 1; }
+    fetch_native_core 1.14.9
+  fi
+  fetch_native_agent
+  if ! id sg-agent >/dev/null 2>&1; then
+    useradd -r -U -s /usr/sbin/nologin -d /var/lib/sg-agent sg-agent
+  fi
+  [[ $(id -u sg-agent) != 0 && $(id -gn sg-agent) == sg-agent ]] || return 1
+  if [[ $mode == 1 ]]; then
+    token=$(curl -fsS --max-time 20 --data "$ticket" "$panel/install") || { echo '无法兑换凭证，请检查域名或重新生成';return 1; }
+    [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]] || return 1
+    migrate_host
+  fi
+  install -d -m755 "$home" "$home/bin"
+  install -m755 "$stage/sing-box" "$stage/sg-agent" "$home/bin/"
+  install -d -m700 -o sg-agent -g sg-agent /var/lib/sg-agent
+  printf 'PANEL=%s\nTOKEN=%s\n' "$panel" "$token" > "$home/settings"
+  cat > "$unitfile" <<'UNIT'
+# SingboxGather native
+[Unit]
+Description=SingboxGather native Agent
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=sg-agent
+Group=sg-agent
+EnvironmentFile=/opt/singboxgather/native/settings
+ExecStart=/opt/singboxgather/native/bin/sg-agent
+WorkingDirectory=/var/lib/sg-agent
+StateDirectory=sg-agent
+StateDirectoryMode=0700
+RuntimeDirectory=sg-agent
+RuntimeDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=5
+TimeoutStopSec=35
+KillMode=mixed
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 644 "$unitfile"
+  systemctl daemon-reload
+  if [[ $mode == 6 ]]; then
+    for file in live.json paused;do
+      if [[ -f $legacy/$file ]];then install -o sg-agent -g sg-agent -m600 "$legacy/$file" "/var/lib/sg-agent/$file";fi
+    done
+    docker update --restart=no sg-agent >/dev/null
+    docker stop sg-agent
+  fi
+  if systemctl enable --now "$service" && wait_native; then
+    if [[ $mode == 1 ]]; then finish_migration;fi
+    echo '原生 Agent 已上线。查看日志：journalctl -u sg-agent -n 50';return
+  fi
+  journalctl -u sg-agent -n 10 --no-pager || true
+  if [[ $mode == 6 ]]; then
+    systemctl disable --now "$service"
+    docker update --restart="$original" sg-agent >/dev/null
+    docker start sg-agent
+    echo '迁移失败，已恢复旧容器。原生服务已停用，请检查后用 3 清理原生安装。'
+  elif [[ $was_active == 1 ]]; then
+    systemctl disable --now "$service"
+    systemctl start sing-box.service
+  else
+    echo '尚未确认同步。请检查 HTTPS /agent/ws 与 journalctl -u sg-agent。'
+  fi
+  return 1
+}
+wait_native(){
+  for ((i=0;i<30;i++));do
+    if systemctl is-active --quiet sg-agent && [[ -f /run/sg-agent/ready ]];then return 0;fi
+    sleep 2
+  done
+  return 1
+}
+fetch_native_agent(){
+  local base=https://github.com/ElanVoxx/SingboxGather/releases/download/agent-beta.4 file=sg-agent-linux-$arch
+  curl -fsSL --retry 3 "$base/$file" -o "$stage/sg-agent"
+  curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$stage/checksums"
+  local sum
+  sum=$(awk -v f="$file" '$2==f {print $1}' "$stage/checksums")
+  [[ $sum =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s  %s\n' "$sum" "$stage/sg-agent" | sha256sum -c -
+}
+fetch_native_core(){
+  local version=$1 sum file=sing-box-$1-linux-$arch
+  case $version-$arch in
+    1.14.9-amd64) sum=24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33;;
+    1.14.9-arm64) sum=4b5430e10694163a03abe0781213a4e1d9120394c21b65edcd6337d1b3a0d505;;
+    *) read -rp '输入该架构官方 .tar.gz 的 SHA256 校验值: ' sum </dev/tty;;
+  esac
+  [[ $sum =~ ^[0-9a-f]{64}$ ]] || return 1
+  curl -fsSL --retry 3 "https://github.com/SagerNet/sing-box/releases/download/v$version/$file.tar.gz" -o "$stage/core.tgz"
+  printf '%s  %s\n' "$sum" "$stage/core.tgz" | sha256sum -c -
+  tar -xOzf "$stage/core.tgz" "$file/sing-box" > "$stage/sing-box"
+  chmod 755 "$stage/sing-box"
+  [[ $("$stage/sing-box" version | awk 'NR==1{print $3}') == "$version" ]] || return 1
+}
+
+if [[ $role == 2 ]]; then
+  native_agent
+  exit 0
+fi
+
+# PostgreSQL is reachable only through the private Unix socket mount.
+database(){
+  local db=/opt/singboxgather/postgres
+  install -d -m700 "$db"
+  if [[ ! -d $db/socket ]];then install -d -m700 "$db/socket";fi
+  if [[ ! -s $db/env ]];then
+    printf 'POSTGRES_USER=sgcontrol\nPOSTGRES_DB=sgcontrol\nPOSTGRES_PASSWORD=%s\n' "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" > "$db/env"
+  fi
+  if docker inspect sg-postgres >/dev/null 2>&1;then
+    [[ $(docker inspect -f '{{index .Config.Labels "sg.managed"}}' sg-postgres) == postgres ]] || { echo '已有同名非本项目数据库';return 1; }
+    docker start sg-postgres >/dev/null
+  else
+    docker run -d --restart always --name sg-postgres --label sg.managed=postgres --network none \
+      --env-file "$db/env" -v "$db/data:/var/lib/postgresql/data" -v "$db/socket:/var/run/postgresql" postgres:17-alpine
+  fi
+  for ((i=0;i<45;i++)); do
+    if docker exec sg-postgres pg_isready -U sgcontrol -d sgcontrol -q;then return 0;fi
+    sleep 1
+  done
+  echo 'PostgreSQL 未就绪，未切换面板';return 1
+}
+
 password(){
   read -rsp '新管理密码 (至少 12 位，回车随机生成): ' pass; echo
   if [[ -z $pass ]]; then
@@ -179,24 +382,16 @@ password(){
   printf '%s\n' "$pass" | docker run --rm -i -v "$dir:/app/data" "$1" python panel.py password
 }
 launch(){
-  docker run -d --name "$1" --restart always "${core_args[@]}" --network host --security-opt no-new-privileges --cap-drop ALL --cap-add NET_BIND_SERVICE --env-file "$dir/settings" -v "$dir:/app/data" "$image" python "$service.py" || return 1
-  sleep 3
-  [[ $(docker inspect -f '{{.State.Running}}:{{.RestartCount}}' "$1") == true:0 ]] || return 1
-  if [[ $service == panel ]]; then
-    docker exec "$1" python -c 'import os,urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:"+os.environ["PORT"]+"/healthz",timeout=5).close()' || return 1
-  else
-    echo '正在等待面板确认首次同步…'
-    for ((i=0; i<20; i++)); do
-      if docker exec "$1" sh -c 'test -f /tmp/sg-synced'; then
-        echo '面板已确认心跳，Agent 已应用配置'
-        return 0
-      fi
-      sleep 2
-    done
-    echo '未确认同步，请检查以下日志（403：检查绑定或反代；证书/DNS 错误：检查面板域名）' >&2
-    docker logs --tail 12 "$1" >&2 || true
-    return 1
-  fi
+  docker run -d --name "$1" --restart always "${core_args[@]}" --network host \
+    --security-opt no-new-privileges --cap-drop ALL --cap-add NET_BIND_SERVICE \
+    --env-file "$dir/settings" -e 'DATABASE_URL=host=/sg-db user=sgcontrol dbname=sgcontrol sslmode=disable' \
+    -v /opt/singboxgather/postgres/socket:/sg-db:ro -v "$dir:/app/data" "$image" sg-control || return 1
+  for ((i=0;i<25;i++));do
+    if docker exec "$1" python -c 'import os,urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:"+os.environ["PORT"]+"/healthz",timeout=4).close()' 2>/dev/null; then return 0;fi
+    sleep 2
+  done
+  docker logs --tail 12 "$1" >&2 || true
+  return 1
 }
 replace_service(){
   local backup_name="$name-old" candidate="$name-next" old_id
@@ -231,43 +426,14 @@ case $op in
     fi
     install -d -m700 "$dir"
     prepare_core
-    if [[ $role == 1 ]]; then
-      read -rp '本机面板端口 [8090]: ' port
-      port=${port:-8090}
-      [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || exit 1
-      password "$image"
-      echo "PORT=$port" > "$dir/settings"
-      echo "面板: http://127.0.0.1:$port"
-    else
-      if [[ ${1:-} == --enroll ]]; then
-        # Only redeem after Docker and the core are ready, before stopping any host service.
-        token=$(curl -fsS --max-time 20 --data "$ticket" "$panel/install") || {
-          echo '接入码兑换失败，请检查面板连接；如已过期或使用过，请重新生成安装命令。' >&2
-          exit 1
-        }
-        [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]] || { echo '面板返回非令牌数据，已拒绝'; exit 1; }
-      else
-        read -rp '面板 HTTPS 地址: ' panel
-        read -rsp 'Agent 令牌: ' token; echo
-      fi
-      [[ $panel == https://* && $token =~ ^[A-Za-z0-9_-]{43}$ ]] || exit 1
-    fi
-    if [[ $role == 2 ]]; then
-      migrate_host
-      printf 'PANEL=%s\nTOKEN=%s\n' "$panel" "$token" > "$dir/settings"
-      if ! launch "$name"; then
-        if [[ $was_active == 1 ]]; then
-          docker update --restart=no "$name" || true
-          docker stop "$name" || true
-          systemctl start sing-box.service
-          echo '同步失败，已尝试恢复原服务，请检查 sg-agent 日志。'
-        fi
-        exit 1
-      fi
-      finish_migration
-    else
-      launch "$name"
-    fi;;
+    read -rp '本机面板端口 [8090]: ' port
+    port=${port:-8090}
+    [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || exit 1
+    database
+    password "$image"
+    echo "PORT=$port" > "$dir/settings"
+    launch "$name"
+    echo "面板: http://127.0.0.1:$port";;
   2|5)
     docker inspect "$name" >/dev/null
     if [[ $op == 5 ]]; then
@@ -286,14 +452,20 @@ case $op in
       build
       keep_core
     fi
+    database
+    if [[ -f $dir/nodes.json && ! -f $dir/nodes.pre-postgres.json ]];then cp -p "$dir/nodes.json" "$dir/nodes.pre-postgres.json"; fi
     replace_service;;
   3)
-    read -rp "永久删除 $name 容器和 $dir 数据？输入 DELETE: " yes
+    read -rp "永久删除 $name、项目 PostgreSQL 及全部面板数据？输入 DELETE: " yes
     [[ $yes == DELETE ]] || exit 1
     docker info >/dev/null
     if docker inspect "$name" >/dev/null 2>&1; then docker rm -f "$name"; fi
     [[ ! -L /opt/singboxgather && ! -L $dir ]] || exit 1
-    rm -rf -- "$dir"
+    if docker inspect sg-postgres >/dev/null 2>&1;then
+      [[ $(docker inspect -f '{{index .Config.Labels "sg.managed"}}' sg-postgres) == postgres ]] || exit 1
+      docker rm -f sg-postgres
+    fi
+    rm -rf -- /opt/singboxgather/panel /opt/singboxgather/postgres
     docker image rm "$image" 2>/dev/null || true;;
   4)
     [[ $role == 1 ]] || { echo '仅面板支持'; exit 1; }

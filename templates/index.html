@@ -103,7 +103,7 @@
 {% for id,n in nodes.items() if (n.role=='agent')==machines %}
 <tr {% if page=='nodes' and n.agent %}hidden{% endif %} data-sort="{{id}}" data-group="{{group}}" data-host="{{n.agent|default('url')}}">
 <td>
-<div class=identity>{{grip()}}<div><b>{{n.name}}</b>{% if id=='local' %}<small>内置 Agent</small>{% endif %}{% if not machines %}<small>{{nodes[n.agent].name if n.agent else 'URL 导入'}}</small>{% if n.note %}<small class=note>{{n.note}}</small>{% endif %}{% endif %}</div></div></td>
+<div class=identity>{{grip()}}<div><b>{{n.name}}</b>{% if id=='local' %}<small>内置 Agent</small>{% elif machines %}<small data-runtime>等待接入</small>{% endif %}{% if not machines %}<small>{{nodes[n.agent].name if n.agent else 'URL 导入'}}</small>{% if n.note %}<small class=note>{{n.note}}</small>{% endif %}{% endif %}</div></div></td>
 {% if machines %}
 <td><a title="查看该服务器的面板日志" href="/?page=logs&amp;server={{id}}" data-state="{{id}}" class="badge {{'gray' if states[id]=='离线' else 'failed' if states[id]=='应用失败' else 'warn' if states[id]!='已同步'}}">● {{states[id]}}</a>
 <div class=syncOps><a href="/?page=logs&amp;server={{id}}">日志</a><button class=link onclick="retryConfig('{{id}}',this)">重新下发</button></div></td>

@@ -13,3 +13,9 @@
 !static/
 !static/app.css
 !static/app.js
+
+!go.mod
+!go.sum
+!cmd/
+!cmd/sg-control/
+!cmd/sg-control/*.go

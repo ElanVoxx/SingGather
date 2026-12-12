@@ -1,0 +1,57 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+const sample = `{"dns":{"servers":[{"type":"local","tag":"system"}]},"inbounds":[],"outbounds":[{"tag":"direct","type":"direct","domain_resolver":{"server":"system","strategy":"ipv4_only"}}],"route":{"rules":[],"final":"direct","default_domain_resolver":"system"}}`
+
+func envelope(config string) []byte {
+	var cfg object
+	json.Unmarshal([]byte(config), &cfg)
+	return []byte(`{"config":` + config + `,"rev":"` + digest(cfg) + `","paused":false,"generation":0}`)
+}
+func TestContract(t *testing.T) {
+	if _, err := validate(envelope(sample)); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{strings.Replace(sample, "direct", "unsupported", 1), strings.Replace(sample, "\"dns\"", "\"unknown\":1,\"dns\"", 1), strings.Replace(sample, "ipv4_only", "unexpected", 1)} {
+		if _, err := validate(envelope(bad)); err == nil {
+			t.Fatal("accepted unsupported config")
+		}
+	}
+}
+func TestRealCore(t *testing.T) {
+	bin, err := exec.LookPath("sing-box")
+	if err != nil {
+		t.Skip("requires sing-box")
+	}
+	t.Chdir(t.TempDir())
+	e := engine{binary: bin, gen: -1}
+	defer e.stop()
+	if !e.step(envelope(sample)) || e.proc == nil {
+		t.Fatal("start failed")
+	}
+	var d desired
+	json.Unmarshal(envelope(sample), &d)
+	*d.Paused = true
+	msg, _ := json.Marshal(d)
+	if !e.step(msg) || e.proc != nil || !e.paused {
+		t.Fatal("pause failed")
+	}
+	if !e.step(envelope(sample)) || e.proc == nil {
+		t.Fatal("resume failed")
+	}
+	e.stop()
+	e.restore()
+	if e.proc == nil || e.rev == "" {
+		t.Fatal("restore failed")
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Fatal(err)
+	}
+}

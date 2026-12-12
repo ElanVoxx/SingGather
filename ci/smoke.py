@@ -38,6 +38,101 @@ def wait_for(condition):
     raise RuntimeError("panel or local Agent not ready")
 
 
+def test_native(token, key):
+    import datetime
+    import ipaddress
+    import shutil
+    import ssl
+    import threading
+    from pathlib import Path
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    # Test-only TLS terminator in the isolated CI container; mirrors host Caddy.
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(private.public_key())
+        .serial_number(1)
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(hours=1))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+            ),
+            False,
+        )
+        .sign(private, hashes.SHA256())
+    )
+    Path("/tmp/sg.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    Path("/tmp/sg.key").write_bytes(
+        private.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("/tmp/sg.crt", "/tmp/sg.key")
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    def copy(a, b):
+        try:
+            while data := a.recv(65536):
+                b.sendall(data)
+        except OSError:
+            pass
+        finally:
+            a.close()
+            b.close()
+
+    def bridge():
+        tls = context.wrap_socket(listener.accept()[0], server_side=True)
+        upstream = socket.create_connection(("127.0.0.1", 8090))
+        threading.Thread(target=copy, args=(tls, upstream), daemon=True).start()
+        copy(upstream, tls)
+
+    threading.Thread(target=bridge, daemon=True).start()
+    Path("/run/sg-agent").mkdir(parents=True, exist_ok=True)
+    binary = Path("/opt/singboxgather/native/bin/sing-box")
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.symlink_to(shutil.which("sing-box"))
+    env = dict(
+        os.environ,
+        SSL_CERT_FILE="/tmp/sg.crt",
+        PANEL=f"https://127.0.0.1:{listener.getsockname()[1]}",
+        TOKEN=token,
+    )
+    Path("/tmp/native").mkdir()
+    proc = subprocess.Popen(["/tests/sg-agent-linux-amd64"], cwd="/tmp/native", env=env)
+    try:
+        wait_for(lambda: Path("/run/sg-agent/ready").exists())
+
+        def status():
+            return json.loads(request("/api/status")[1])["cores"]
+
+        remote = next(k for k, v in status().items() if v["runtime"] == "Go · WSS")
+        for cmd, state in [("pause", "paused"), ("resume", "running")]:
+            request("/?page=servers", dict(csrf=key, op="control", cmd=cmd, id=remote))
+            wait_for(lambda: status()[remote]["state"] == state)
+        proc.terminate()
+        proc.wait(timeout=10)
+        assert Path("/tmp/native/live.json").exists()
+        print("Native WSS enrollment, config, pause and resume passed.")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        listener.close()
+
+
 def check():
     wait_for(lambda: request("/healthz")[0] == 204)
     for path in ("/static/app.js", "/static/app.css"):
@@ -48,6 +143,8 @@ def check():
 
     _, home = request("/", dict(csrf=csrf(request("/")[1]), password=password))
     key = csrf(home)
+    if os.environ.get("DATABASE_URL"):
+        assert "old" in json.loads(request("/api/status")[1])["states"]
     request("/?page=servers", dict(csrf=key, op="local"))
     wait_for(
         lambda: json.loads(request("/api/status")[1])["states"]["local"] == "已同步"
@@ -104,6 +201,8 @@ def check():
         rev=reply["rev"], core_state="running", applied_generation=reply["generation"]
     )
     assert request("/sync", report, token) == (204, "")
+    if os.path.exists("/tests/sg-agent-linux-amd64"):
+        test_native(token, key)
     print("Panel health, assets, login, local core, enrollment and sync passed.")
 
 
@@ -117,7 +216,10 @@ if __name__ == "__main__":
         text=True,
         check=True,
     )
-    with subprocess.Popen([sys.executable, "panel.py"]) as server:
+    if os.environ.get("DATABASE_URL"):
+        with open("data/nodes.json", "w") as f:
+            json.dump({"old": dict(role="agent", name="legacy")}, f)
+    with subprocess.Popen(["sg-control"]) as server:
         try:
             check()
         finally:

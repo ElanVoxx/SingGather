@@ -55,7 +55,7 @@
 <h2 id=serverTitle></h2>
 <form method=post action="/?page=servers" id=serverForm>{{action('agent')}}
 <input type=hidden name=id><div id=serverName>{{name()}}</div>面板地址（自动识别，可修改）
-<input name=panel type=url required placeholder="https://sync.example.com" value="{{default_url}}"><small>需要 HTTPS 反代 /install 和 /sync，地址不含路径。重新生成后，旧安装命令失效；新命令被下载时旧 Agent 将断开。</small>
+<input name=panel type=url required placeholder="https://sync.example.com" value="{{default_url}}"><small>需要 HTTPS 反代 /install 和 /agent/ws（旧版保留 /sync），地址不含路径。重新生成后，旧安装命令失效；新命令被下载时旧 Agent 将断开。</small>
 <button>生成一次性安装命令</button>
 </form>
 </dialog>
