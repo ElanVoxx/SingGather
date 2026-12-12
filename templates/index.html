@@ -21,7 +21,7 @@
 {% if page=='nodes' %}<button class=soft onclick="showBox('urlBox')">导入 URL</button> <button onclick="showBox('lineBox')">＋ 新建节点</button>
 {% else %}<button class=soft onclick="location.href='/?page={{page}}'">↻ 刷新</button> <button onclick="server()">＋ 添加服务器</button>{% endif %}</div></header>
 {% if error %}<p class=error>{{error}}</p>{% endif %}
-{% if command %}<section class=pad><h2>在目标 VPS 执行一次</h2><p class=notice>请用 root 执行。命令 10 分钟内有效，下载一次即失效，请勿分享。安装后约 10 秒可看到心跳。</p><textarea readonly id=cmd>{{command}}</textarea><button onclick="copyText(this,'cmd')">复制安装命令</button> <a class=link href="/?page=servers">查看服务器 →</a></section>{% endif %}
+{% if command %}<section class=pad><h2>在目标 VPS 执行一次</h2><p class=notice>root 直接执行，普通用户自动使用 sudo。命令 10 分钟内有效，下载一次即失效，请勿分享。安装后约 10 秒可看到心跳。</p><textarea readonly id=cmd>{{command}}</textarea><button onclick="copyText(this,'cmd')">复制安装命令</button> <a class=link href="/?page=servers">查看服务器 →</a></section>{% endif %}
 {% if page=='overview' %}<div class=stats>{% for i,title,count,hint,dst in [('servers','服务器',states|length,'已登记的 VPS','servers'),('pulse','在线服务器',online,(states|length-online)~' 台离线','servers'),('nodes','入口 / 中转',relays|length,'含本机直出','nodes'),('exit','落地节点',exits|length,'含 URL 节点','nodes')] %}<a class=card href="/?page={{dst}}">{{icon(i)}}{{title}}<b>{{count}}</b><small>{{hint}}</small></a>{% endfor %}</div>{% endif %}
 {% macro remove(id) %}<form method=post onsubmit="return confirm('确认删除？删除服务器前，请先卸载远端 Agent。')">{{action('delete')}}<input type=hidden name=id value="{{id}}"><button class=danger>删除</button></form>{% endmacro %}
 {% for group in ['servers','nodes'] if page in ['overview',group] %}
@@ -33,7 +33,7 @@
 {% if machines %}<td><span class="badge {{'gray' if states[id]=='离线' else 'warn' if states[id]!='已同步'}}">● {{states[id]}}</span></td><td>{{(seen[id]~' 秒前') if id in seen else '暂无心跳'}}</td><td>{{nodes.values()|selectattr('agent','defined')|selectattr('agent','eq',id)|list|length}}</td><td><button class=link onclick="showBox('lineBox','{{id}}')">新建节点</button>{% if page!='overview' %}<button class=link onclick="server('{{id}}','{{n.panel|default('')}}')">安装命令</button>{{remove(id)}}{% endif %}</td>
 {% else %}<td><span class="badge {{'gray' if n.role=='exit'}}">{{'落地' if n.role=='exit' else '入口'}}</span></td><td>{{{'vless':'VLESS · REALITY','shadowsocks':'SS2022','socks':'SOCKS5'}[n.outbound.type]}}</td><td>{{'['~n.outbound.server~']' if ':' in n.outbound.server else n.outbound.server}}:{{n.outbound.server_port}}</td><td>{{nodes[n.target].name if n.target else '直出' if n.agent else '—'}}</td><td>{% if n.agent %}<button class=link onclick="showBox('cfg{{id}}')">配置</button><dialog id="cfg{{id}}">{{close()}}<h2>{{n.name}} · 客户端出站</h2><textarea rows=13 readonly id="text{{id}}">{{n.outbound|tojson(indent=2)}}</textarea><button onclick="copyText(this,'text{{id}}')">复制配置</button></dialog>{% endif %}{% if page!='overview' %}{{remove(id)}}{% endif %}</td>{% endif %}</tr>{% endif %}{% endfor %}
 </tbody></table></div>{% endif %}</section>{% endfor %}</main>
-<dialog id=serverBox>{{close()}}<h2 id=serverTitle></h2><form method=post action="/?page=servers" id=serverForm>{{action('agent')}}<input type=hidden name=id><div id=serverName>{{name()}}</div>Agent 可访问的面板地址<input name=panel type=url required placeholder="https://sync.example.com" value="{{default_url}}"><small>需要 HTTPS 反代 /install 和 /sync，地址不含路径。重新生成后，旧安装命令失效；新命令被下载时旧 Agent 将断开。</small><button>生成一次性安装命令</button></form></dialog>
+<dialog id=serverBox>{{close()}}<h2 id=serverTitle></h2><form method=post action="/?page=servers" id=serverForm>{{action('agent')}}<input type=hidden name=id><div id=serverName>{{name()}}</div>面板地址（自动识别，可修改）<input name=panel type=url required placeholder="https://sync.example.com" value="{{default_url}}"><small>需要 HTTPS 反代 /install 和 /sync，地址不含路径。重新生成后，旧安装命令失效；新命令被下载时旧 Agent 将断开。</small><button>生成一次性安装命令</button></form></dialog>
 <dialog id=urlBox>{{close()}}<h2>导入落地</h2><form method=post action="/?page=nodes">{{action('url')}}{{name()}}单节点链接<input name=url required placeholder="ss:// 或 socks5://"><button>导入</button></form></dialog>
 <dialog id=lineBox>{{close()}}<h2>新建节点</h2>{% if not states %}<p class=notice>请先接入一台服务器，或在节点页导入 URL 落地。</p><a class=link href="/?page=servers">前往服务器 →</a>{% else %}
 <form method=post action="/?page=nodes" id=lineForm>{{action('line')}}{{name()}}服务器<select name=agent required>{% for id in states %}<option value="{{id}}">{{nodes[id].name}}</option>{% endfor %}</select>
@@ -47,7 +47,8 @@ const byId=id=>document.getElementById(id), line=byId('lineForm');
 function showBox(id,host){if(host&&line){line.elements.agent.value=host;update()}byId(id).showModal()}
 function server(id='',url=''){
  const f=byId('serverForm').elements;f.id.value=id;f.op.value=id?'reissue':'agent';f.namedItem('name').disabled=byId('serverName').hidden=!!id;
- f.panel.value=url||f.panel.defaultValue;byId('serverTitle').textContent=id?'重新生成安装命令':'添加服务器';showBox('serverBox')
+ const current=location.protocol==='https:'?location.origin:'';
+ f.panel.value=url||current||f.panel.defaultValue;byId('serverTitle').textContent=id?'重新生成安装命令':'添加服务器';showBox('serverBox')
 }
 function update(){const {role,kind,ip,method,sni,target,agent}=line.elements,land=role.value==='exit',block=!land&&!ip.value.includes(':');
  kind.options[1].disabled=block;if(block)kind.value='vless';byId('policy').hidden=!block;

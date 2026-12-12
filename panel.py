@@ -30,6 +30,20 @@ def endpoint(value):
     return value
 
 
+def enrollment_command(url, code):
+    # Check local state before spending the single-use ticket.
+    return (
+        '(set -e; set -- bash; if [ "$(id -u)" != 0 ]; then '
+        'command -v sudo >/dev/null || { echo "未安装 sudo，请切换到 root 后重试"; exit 1; }; '
+        'set -- sudo bash; fi; "$@" -c \''
+        'set -e; if [[ -f /opt/singboxgather/agent/settings ]]; then '
+        'echo "发现已有 Agent 配置 /opt/singboxgather/agent/settings，未覆盖。请运行 docker ps -a --filter name=sg-agent 检查容器。"; exit 1; fi; '
+        'umask 077; f=$(mktemp); trap "rm -f -- \\\"\\$f\\\"" EXIT; '
+        'curl -fsS --data "$1" "$2" -o "$f"; bash "$f"'
+        f"' sg-agent code={code} {endpoint(url)}/install)"
+    )
+
+
 @app.post("/install")
 def install():
     code = digest(request.form.get("code", ""))
@@ -178,10 +192,7 @@ def index():
                 code = secrets.token_urlsafe(32)
                 tickets[key] = (digest(code), time.time() + 600)
                 url = nodes[key]["panel"]
-                command = (
-                    "(set -e; [[ $EUID == 0 && ! -f /opt/singboxgather/agent/settings ]] || { echo 请使用root并确认未安装Agent; exit 1; }; umask 077; f=$(mktemp); trap 'rm -f \"$f\"' EXIT; "
-                    f"curl -fsS --data 'code={code}' '{url}/install' -o \"$f\"; bash \"$f\")"
-                )
+                command = enrollment_command(url,code)
             except (ValueError, KeyError, UnicodeError) as e:
                 error = (
                     str(e)
