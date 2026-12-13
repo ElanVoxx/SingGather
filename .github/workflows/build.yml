@@ -9,11 +9,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          ref: 906f9ab63f6b94c4d7c235cd5e80097a8a432074
-          path: .legacy
-          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25.x'
@@ -41,95 +36,91 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o "dist/sg-agent-linux-$arch" ./cmd/sg-agent
           done
           (cd dist && sha256sum sg-agent-linux-* > SHA256SUMS)
-      - run: bash -n install.sh && docker build --platform linux/amd64 --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t sg .legacy
-      - name: Verify shared agent engine against pinned core
+      - name: Build Linux servers and lifecycle tests
         run: |
+          bash -n install.sh
           CGO_ENABLED=0 go test -c -o dist/agent.test ./internal/engine
-          docker run --rm --network none -v "$PWD/dist:/tests:ro" sg /tests/agent.test -test.v
-      - name: Test PostgreSQL, Go control plane and panel over isolated loopback
-        run: |
-          docker volume create sg-socket
-          docker run -d --name pg --label sg.managed=postgres --network none -e POSTGRES_USER=sgcontrol -e POSTGRES_PASSWORD="$(openssl rand -hex 24)" -v sg-socket:/var/run/postgresql postgres:17-alpine
-          for i in $(seq 1 40); do docker exec pg pg_isready -U sgcontrol && break; sleep 1; done
-          docker run --rm -i --network none --cap-drop ALL -v "$PWD/dist:/tests:ro" -v sg-socket:/sg-db:ro -e 'DATABASE_URL=host=/sg-db user=sgcontrol dbname=sgcontrol sslmode=disable' -e SG_DISPOSABLE_TEST=yes sg python - < ci/smoke.py
-          docker exec pg psql -U sgcontrol -c 'SELECT 1 FROM sg_state WHERE id=1'
-      - name: Verify database backup, restore and rollback view
-        run: |
-          docker exec pg pg_dump -U sgcontrol -Fc sgcontrol > /tmp/sg-roundtrip.dump
-          docker exec pg createdb -U sgcontrol restored
-          docker exec -i pg pg_restore -U sgcontrol --no-owner --exit-on-error -d restored < /tmp/sg-roundtrip.dump
-          docker exec pg psql -U sgcontrol -d restored -v ON_ERROR_STOP=1 -c 'UPDATE sg_state SET nodes=nodes WHERE id=1'
-          test "$(docker exec pg psql -U sgcontrol -d restored -Atc 'SELECT count(*) FROM sg_servers')" -ge 2
-          test "$(docker exec pg psql -U sgcontrol -d restored -Atc 'SELECT count(*) FROM sg_nodes')" -ge 1
-          for db in sgcontrol restored; do docker exec pg psql -U sgcontrol -d "$db" -Atc 'SELECT nodes::text FROM sg_state WHERE id=1' | sha256sum > "/tmp/$db.sha"; done
-          cmp /tmp/sgcontrol.sha /tmp/restored.sha
-      - name: Build v2 server for both Linux architectures
-        run: |
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o "dist/sg-server-linux-$arch" ./cmd/singgather
           done
           CGO_ENABLED=0 go test -c -o dist/server.test ./cmd/singgather
-      - name: Package tested Go binary into the v2 runtime image
+      - name: Package tested Go binary into the release runtime image
         run: |
-          docker build -f Dockerfile.release --platform linux/amd64 --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t sg-v2 dist
-          docker run --rm --entrypoint sh sg-v2 -ec 'test -s /etc/ssl/certs/ca-certificates.crt && ! command -v python'
+          docker build -f Dockerfile.release --platform linux/amd64 --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t sg-release dist
+          docker run --rm --entrypoint sh sg-release -ec 'test -s /etc/ssl/certs/ca-certificates.crt && ! command -v python'
           bash install.sh --verify-core
-      - name: Exercise local core, SQLite and SRS in the v2 runtime
+      - name: Exercise local core, SQLite and SRS in the release runtime
         run: |
-          docker run --rm --network none --cap-drop ALL --entrypoint /tests/server.test -v "$PWD/dist:/tests:ro" sg-v2 -test.v
-      - name: Compare v1 and v2 configuration digests
-        run: docker run --rm --network none -v "$PWD/dist:/tests:ro" -v "$PWD/ci:/app/ci:ro" sg python ci/compat_v2.py /tests/sg-server-linux-amd64
-      - name: Migrate a v1 Postgres snapshot, verify the v2 single-container image
+          docker run --rm --network none --cap-drop ALL --entrypoint /tests/server.test -v "$PWD/dist:/tests:ro" sg-release -test.v
+          docker run --rm --network none --cap-drop ALL --entrypoint /tests/agent.test -v "$PWD/dist:/tests:ro" sg-release -test.v
+      - name: Verify SQLite, public rules and local core
         run: |
-          docker volume create legacy-files
-          docker volume create v2-files
-          docker run --rm -i --network none -v legacy-files:/app/data sg python - <<'PY'
-          import json, pathlib, panel, console_ui, base64
-          root=pathlib.Path('data');(root/'rulesets').mkdir()
-          (root/'auth.json').write_text(json.dumps({'HASH':panel.generate_password_hash('preview-password')}))
-          (root/'rulesets'/'sample.json').write_text(json.dumps(dict(name='sample',domains=['example.org'],public=True,revision='imported',binary=base64.b64encode(console_ui.compile_srs(['example.org'])).decode())))
-          PY
-      - name: Import PostgreSQL over a read-only transaction
+          docker volume create panel-files
+          printf 'test-demo-only\n' | docker run --rm --network none -i -v panel-files:/app/data sg-release password
+          docker run --network none -d --cap-drop ALL --name sg-test -v panel-files:/app/data sg-release
+          docker run --rm -i --network container:sg-test python:3.13-alpine python - < ci/server_smoke.py
+          docker exec sg-test sg-server backup /app/data/snapshot.sqlite
+      - name: Verify native Agent enrollment and WSS wakeup
         run: |
-          docker run --rm --network none --cap-drop ALL -v legacy-files:/legacy:ro -v v2-files:/app/data -v sg-socket:/sg-db:ro -e 'DATABASE_URL=host=/sg-db user=sgcontrol dbname=sgcontrol sslmode=disable' sg-v2 import-v1 /legacy
-          docker run --rm --network none -v v2-files:/app/data sg-v2 verify
-      - name: Verify login, local service, public shares and backup
-        run: |
-          docker run -d --network none --cap-drop ALL --name sg-next -v v2-files:/app/data sg-v2
-          docker run --rm -i --network container:sg-next sg python - < ci/server_smoke.py || { docker logs sg-next; exit 1; }
-          docker exec sg-next sg-server backup /app/data/snapshot.sqlite
-          docker exec pg psql -U sgcontrol -d sgcontrol -Atc 'SELECT nodes::text FROM sg_state WHERE id=1' | sha256sum > /tmp/after.sha
-          cmp /tmp/sgcontrol.sha /tmp/after.sha
+          docker build -t sg-harness - <<'EOF'
+          FROM sg-release AS panel
+          FROM python:3.13-alpine
+          RUN apk add --no-cache libstdc++ && pip install --no-cache-dir cryptography
+          COPY --from=panel /usr/local/bin/sing-box /usr/local/bin/sing-box
+          EOF
+          docker run --rm -i --network container:sg-test -e SG_DISPOSABLE_TEST=yes -v "$PWD/dist:/tests:ro" sg-harness python - < ci/smoke.py
       - name: Exercise menu install, backup, restore, update and removal on runner
         run: |
           set -o pipefail
           sudo env GITHUB_ACTIONS=true bash ci/installer.sh 2>&1 | tee /tmp/installer.log || { echo "::error::Installer test failed: $(tail -n 5 /tmp/installer.log | tr '\n' ' ')"; exit 1; }
       - name: Verify release assets and prepare multi-arch archives
         run: |
-          docker build --platform linux/arm64 --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f Dockerfile.release -t sg-v2-arm64 dist
-          test "$(docker image inspect sg-v2-arm64 -f '{{.Architecture}}')" = arm64
+          docker build --platform linux/arm64 --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f Dockerfile.release -t sg-release-arm64 dist
+          test "$(docker image inspect sg-release-arm64 -f '{{.Architecture}}')" = arm64
           image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/singgather
-          docker tag sg-v2 "$image:v2.0.0-amd64"
-          docker tag sg-v2-arm64 "$image:v2.0.0-arm64"
+          docker tag sg-release "$image:v1.0.0-amd64"
+          docker tag sg-release-arm64 "$image:v1.0.0-arm64"
           for arch in amd64 arm64; do
-            docker save "$image:v2.0.0-$arch" | gzip -1 > "dist/singgather-linux-$arch.tar.gz"
+            docker save "$image:v1.0.0-$arch" | gzip -1 > "dist/singgather-linux-$arch.tar.gz"
           done
           cp install.sh dist/
           (cd dist && sha256sum install.sh sg-agent-linux-* sg-server-linux-* singgather-linux-*.tar.gz > SHA256SUMS && sha256sum -c SHA256SUMS)
-      - name: Publish v2.0.0 images and GitHub Release
+      - name: Publish v1.0.0 images and GitHub Release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          existing=$(git ls-remote --tags origin refs/tags/v2.0.0)
-          if [[ -n $existing ]]; then echo 'v2.0.0 already published; not overwriting it'; exit 0; fi
+          existing=$(git ls-remote --tags origin refs/tags/v1.0.0)
+          previous=906f9ab63f6b94c4d7c235cd5e80097a8a432074
+          if [[ -n $existing && ${existing%%[[:space:]]*} != "$previous" ]]; then echo 'Version already released'; exit 0; fi
+          if [[ -n $existing ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/v1.0.0" | jq -e '.id==480257347 and .immutable==false'
+          fi
           image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/singgather
           DOCKER_CONFIG=$(mktemp -d)
           export DOCKER_CONFIG
           trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for arch in amd64 arm64; do docker push --platform "linux/$arch" "$image:v2.0.0-$arch"; done
-          docker buildx imagetools create -t "$image:v2.0.0" -t "$image:$GITHUB_SHA" "$image:v2.0.0-amd64" "$image:v2.0.0-arm64"
-          docker buildx imagetools inspect "$image:v2.0.0"
-          gh release create v2.0.0 --target "$GITHUB_SHA" --title 'SingGather · 星聚 v2.0.0' --notes-file docs/release-v2.md dist/install.sh dist/SHA256SUMS dist/sg-agent-linux-* dist/sg-server-linux-* dist/singgather-linux-*.tar.gz
-          docker buildx imagetools create -t "$image:latest" "$image:v2.0.0"
+          for arch in amd64 arm64; do docker push --platform "linux/$arch" "$image:v1.0.0-$arch"; done
+          docker buildx imagetools create -t "$image:v1.0.0" -t "$image:$GITHUB_SHA" "$image:v1.0.0-amd64" "$image:v1.0.0-arm64"
+          docker buildx imagetools inspect "$image:v1.0.0"
+          if [[ -n $existing ]]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/v1.0.0" -f sha="$GITHUB_SHA" -F force=true --silent
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/480257347"
+          fi
+          gh release create v1.0.0 --latest --target "$GITHUB_SHA" --title 'SingGather · 星聚 v1.0.0' --notes-file docs/release-v1.md dist/install.sh dist/SHA256SUMS dist/sg-agent-linux-* dist/sg-server-linux-* dist/singgather-linux-*.tar.gz
+          docker buildx imagetools create -t "$image:latest" "$image:v1.0.0"
+          test "$(gh release view v1.0.0 --json assets --jq '.assets | length')" = 8
+          if [[ $(git ls-remote --tags origin refs/tags/v2.0.0 | cut -f1) == eb1aaf0a6470edf0c0d2e6785c662be1c51500f5 ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v2.0.0" --jq '.id')" = 480287945
+            gh release delete v2.0.0 --cleanup-tag --yes
+          fi
+      - name: Remove superseded package versions only if exclusively tagged for replaced builds
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pkg="users/$GITHUB_REPOSITORY_OWNER/packages/container/singgather/versions"
+          gh api "$pkg?per_page=100" > "$RUNNER_TEMP/versions.json"
+          jq -r '.[] | select((.metadata.container.tags|length)>0 and (.metadata.container.tags | all(. == "v2.0.0" or . == "v2.0.0-amd64" or . == "v2.0.0-arm64" or . == "eb1aaf0a6470edf0c0d2e6785c662be1c51500f5" or . == "906f9ab63f6b94c4d7c235cd5e80097a8a432074"))) | .id' "$RUNNER_TEMP/versions.json" | while read -r id;do gh api -X DELETE "$pkg/$id"; done

@@ -4,10 +4,8 @@ import http.cookiejar
 import json
 import os
 import re
-import secrets
 import socket
 import subprocess
-import sys
 import time
 import urllib.parse
 import urllib.request
@@ -123,7 +121,7 @@ def test_native(token, key):
         start = time.monotonic()
         # A non-local advertised IP must not be passed to bind(2).
         request(
-            "/?page=nodes",
+            "/api/change",
             dict(
                 csrf=key,
                 op="line",
@@ -137,7 +135,7 @@ def test_native(token, key):
         )
 
         def current_listeners():
-            current = json.loads(request("/api/config/" + remote)[1])["current"]
+            current = json.loads(request("/api/config/" + remote)[1]).get("current")
             return current and current["config"]["inbounds"]
 
         wait_for(current_listeners)
@@ -146,7 +144,7 @@ def test_native(token, key):
         ), "Agent did not wake on configuration change"
         assert current_listeners()[0]["listen"] == "0.0.0.0"
         for cmd, state in [("pause", "paused"), ("resume", "running")]:
-            request("/?page=servers", dict(csrf=key, op="control", cmd=cmd, id=remote))
+            request("/api/change", dict(csrf=key, op="control", cmd=cmd, id=remote))
             wait_for(lambda expected=state: status()[remote]["state"] == expected)
         proc.terminate()
         proc.wait(timeout=10)
@@ -158,142 +156,18 @@ def test_native(token, key):
         listener.close()
 
 
-def check():
-    wait_for(lambda: request("/healthz")[0] == 204)
-    for path in ("/static/app.js", "/static/app.css"):
-        assert request(path)[0] == 200
-
-    def csrf(html):
-        return re.search(r'name=csrf value="([a-f0-9]+)"', html)[1]
-
-    _, home = request("/", dict(csrf=csrf(request("/")[1]), password=password))
-    key = csrf(home)
-    assert "ruleForm" in request("/?page=rules")[1]
-    assert "preferences" in request("/?page=settings")[1]
-    assert json.loads(
-        request(
-            "/api/rulesets",
-            dict(
-                csrf=key,
-                slug="sample",
-                domains="example.org\n192.0.2.8\n198.51.100.0/24\n2001:db8::/48",
-                public="on",
-            ),
-        )[1]
-    )["saved"]
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
-        base + "/share/sample.srs", timeout=5
-    ) as download:
-        first = download.read()
-        assert first.startswith(b"SRS")
-        assert "Set-Cookie" not in download.headers
-
-    def update_share(public):
-        html = request("/?page=rules")[1]
-        rev = re.search(r'"revision":\s*"([a-f0-9]+)"', html)[1]
-        result = request(
-            "/api/rulesets",
-            dict(
-                csrf=key,
-                slug="sample",
-                domains="example.net",
-                revision=rev,
-                public=public,
-            ),
-        )
-        assert json.loads(result[1])["saved"]
-
-    anonymous = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    update_share("on")
-    with anonymous.open(base + "/share/sample.srs", timeout=5) as download:
-        second = download.read()
-        assert second.startswith(b"SRS") and second != first
-    update_share("off")
-    try:
-        anonymous.open(base + "/share/sample.srs", timeout=5)
-    except urllib.error.HTTPError as exc:
-        assert exc.code == 404
-    else:
-        raise AssertionError("private SRS is accessible")
-    print("SRS compilation, anonymous download, replacement and unpublish passed.")
-    if os.environ.get("DATABASE_URL"):
-        assert "old" in json.loads(request("/api/status")[1])["states"]
-    request("/?page=servers", dict(csrf=key, op="local"))
-    wait_for(
-        lambda: json.loads(request("/api/status")[1])["states"]["local"] == "已同步"
-    )
-    assert json.loads(request("/api/config/local")[1])["current"]
-    # A real bind conflict must restore the old core, then retry successfully.
-    with socket.socket() as busy:
-        busy.bind(("127.0.0.1", 0))
-        busy.listen()
-        port = busy.getsockname()[1]
-        request(
-            "/?page=nodes",
-            dict(
-                csrf=key,
-                op="line",
-                name="smoke-exit",
-                agent="local",
-                role="exit",
-                kind="shadowsocks",
-                ip="127.0.0.1",
-                port=port,
-            ),
-        )
-        wait_for(
-            lambda: json.loads(request("/api/status")[1])["states"]["local"]
-            == "应用失败"
-        )
-        diagnostic = json.loads(request("/api/config/local")[1])
-        assert diagnostic["current"]["config"]["inbounds"] == []
-        assert diagnostic["target"]["config"]["inbounds"][0]["password"] == "***"
-        assert "端口已被占用" in diagnostic["reason"], diagnostic["reason"]
-    request("/api/retry/local", dict(csrf=key))
-    wait_for(
-        lambda: json.loads(request("/api/status")[1])["states"]["local"] == "已同步"
-    )
-    assert (
-        json.loads(request("/api/config/local")[1])["current"]["config"]["inbounds"][0][
-            "listen_port"
-        ]
-        == port
-    )
-    assert any(
-        "重新下发" in row["message"]
-        for row in json.loads(request("/api/logs")[1])["events"]
-    )
-    _, page = request(
-        "/?page=servers",
-        dict(csrf=key, op="agent", name="smoke", panel="https://sync.example.org"),
-    )
-    code = re.search(r"code=([a-zA-Z0-9_-]{43})", page)[1]
-    _, token = request("/install", dict(code=code))
-    reply = json.loads(request("/sync", {}, token)[1])
-    report = dict(
-        rev=reply["rev"], core_state="running", applied_generation=reply["generation"]
-    )
-    assert request("/sync", report, token) == (204, "")
-    if os.path.exists("/tests/sg-agent-linux-amd64"):
-        test_native(token, key)
-    print("Panel health, assets, login, local core, enrollment and sync passed.")
-
-
 if __name__ == "__main__":
-    if os.environ.get("SG_DISPOSABLE_TEST") != "yes":
-        sys.exit("Run only in a disposable container")
-    password = secrets.token_urlsafe(24)
-    subprocess.run(
-        [sys.executable, "panel.py", "password"],
-        input=password + "\n",
-        text=True,
-        check=True,
+    assert os.getenv("SG_DISPOSABLE_TEST") == "yes"
+    csrf = json.loads(request("/api/session")[1])["csrf"]
+    key = json.loads(
+        request("/api/login", dict(csrf=csrf, password="test-demo-only"))[1]
+    )["csrf"]
+    reply = json.loads(
+        request(
+            "/api/change",
+            dict(csrf=key, op="agent", name="Remote", panel="https://sync.example.org"),
+        )[1]
     )
-    if os.environ.get("DATABASE_URL"):
-        with open("data/nodes.json", "w") as f:
-            json.dump({"old": dict(role="agent", name="legacy")}, f)
-    with subprocess.Popen(["sg-server"]) as server:
-        try:
-            check()
-        finally:
-            server.terminate()
+    code = re.search(r"code=([a-zA-Z0-9_-]{43})", reply["command"])[1]
+    _, token = request("/install", dict(code=code))
+    test_native(token, key)

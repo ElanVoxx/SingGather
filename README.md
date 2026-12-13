@@ -12,7 +12,7 @@
 
 ```bash
 apt-get update && apt-get install -y curl ca-certificates
-curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v2.0.0/install.sh -o /root/sg.sh && bash /root/sg.sh
+curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.0/install.sh -o /root/sg.sh && bash /root/sg.sh
 ```
 
 选择 **1 面板 → 1 完整安装**。端口和密码都可以直接回车，默认端口为 `8090`，随机生成的密码只显示一次。
@@ -32,7 +32,7 @@ panel.example.com {
 - **面板本机**：点击「启用本机」，无需另装 Agent。
 - **远程 VPS**：在「服务器 → 添加服务器」复制一次性安装命令，通过 SSH 登录目标机执行。若已有 sing-box，请先备份；接管不会导入原有线路。
 
-从 v1 升级时，先选 **1 → 6** 备份，再选 **1 → 2** 自动迁移 PostgreSQL。面板与本机节点会短暂重启。面板选 **1 → 2**，远程 Agent 选 **2 → 2**，均保留现有 sing-box 版本。升级前先备份。新装默认使用 `/opt/singgather`，老版本保留原目录。详见[迁移与回滚](docs/upgrade.md)。
+更新面板选 **1 → 2**，更新远程 Agent 选 **2 → 2**。更新程序保留当前 sing-box 版本。备份与恢复见[维护说明](docs/upgrade.md)。
 
 ## 功能
 

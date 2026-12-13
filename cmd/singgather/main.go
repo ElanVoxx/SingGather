@@ -28,7 +28,7 @@ func (s *server) handler() http.Handler {
 			w.WriteHeader(503)
 			return
 		}
-		w.Header().Set("X-SingGather", "2.0.0")
+		w.Header().Set("X-SingGather", "1.0.0")
 		w.WriteHeader(204)
 	})
 	mux.HandleFunc("GET /agent/ws", s.ws)
@@ -83,14 +83,14 @@ func run() error {
 			return e
 		}
 		defer r.Body.Close()
-		if r.StatusCode != 204 || r.Header.Get("X-SingGather") != "2.0.0" {
+		if r.StatusCode != 204 || r.Header.Get("X-SingGather") != "1.0.0" {
 			return errors.New("面板未就绪")
 		}
 		return nil
 	}
 	dir := os.Getenv("SG_DATA")
 	if dir == "" {
-		dir = "data-v2"
+		dir = "data"
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -100,15 +100,9 @@ func run() error {
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]
 	}
-	if cmd == "import-v1" {
-		if len(os.Args) != 3 {
-			return errors.New("import-v1 需要源目录")
-		}
-		return migrateV1(os.Args[2], path, os.Getenv("DATABASE_URL"))
-	}
 	if cmd != "password" {
 		if _, e := os.Stat(path); e != nil {
-			return errors.New("请先设置密码或执行只读迁移")
+			return errors.New("请先安装面板并设置管理密码")
 		}
 	}
 	db, err := openDB(path)
@@ -187,7 +181,7 @@ func run() error {
 	}
 	srv := http.Server{Addr: "127.0.0.1:" + port, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 65 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
-	log.Printf("SingGather v2.0.0 · %s", srv.Addr)
+	log.Printf("SingGather v1.0.0 · %s", srv.Addr)
 	if e = srv.ListenAndServe(); e != http.ErrServerClosed {
 		return e
 	}

@@ -453,7 +453,7 @@ function drop(id: string, group: string) {
         >{{ label }}</a
       >
       <form @submit.prevent="logout">
-        <button>退出登录</button><small>v2.0.0</small>
+        <button>退出登录</button><small>v1.0.0</small>
       </form>
     </aside>
     <main>

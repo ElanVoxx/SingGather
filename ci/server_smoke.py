@@ -30,29 +30,32 @@ def wait(condition):
         except urllib.error.URLError:
             pass
         time.sleep(0.25)
-    raise RuntimeError("preview not ready")
+    raise RuntimeError("panel not ready")
 
 
 wait(lambda: request("/healthz") == b"")
-assert request("/share/sample.srs").startswith(b"SRS")
 assert b"SingGather" in request("/")
 csrf = api("session")["csrf"]
-key = api("login", dict(csrf=csrf, password="preview-password"))["csrf"]
+key = api("login", dict(csrf=csrf, password="test-demo-only"))["csrf"]
 state = api("panel")
-assert any(n["name"] == "legacy" for n in state["nodes"])
+assert not state["nodes"]
+api("change", dict(op="local", csrf=key))
 wait(lambda: api("status")["states"]["local"] == "已同步")
 for command, expected in [("pause", "paused"), ("resume", "running")]:
     api("change", dict(op="control", cmd=command, id="local", csrf=key))
-    wait(lambda: api("status")["cores"]["local"]["state"] == expected)
+    wait(lambda desired=expected: api("status")["cores"]["local"]["state"] == desired)
 assert api(
     "rulesets",
     dict(
         domains="example.org\n192.0.2.1",
         slug="sample",
         public="on",
-        revision="imported",
+        revision="",
         csrf=key,
     ),
 )["saved"]
-assert request("/share/sample.srs").startswith(b"SRS")
-print("PASS v1 data import, old password, local agent control and stable SRS links")
+guest = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with guest.open(base + "/share/sample.srs", timeout=5) as response:
+    assert response.read().startswith(b"SRS")
+    assert "Set-Cookie" not in response.headers
+print("PASS login, local agent control and SRS publication")

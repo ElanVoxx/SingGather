@@ -1,12 +1,10 @@
 # SingGather · 星聚 v1.0.0
 
-SingboxGather 更名为 SingGather。面板镜像：`ghcr.io/elanvoxx/singgather:v1.0.0`（Linux amd64）；原生 Agent 支持 Linux amd64 和 arm64。
+单容器 sing-box 管理面板，支持 Linux amd64 / arm64。
 
-- 新版 WSS Agent 在配置变更时立即唤醒，按各自身份同步；旧版保持定时拉取。
-- Go 控制入口 `sg-server`，PostgreSQL 的服务器与节点分表，兼容旧版数据读取和写入。
-- 新增面板备份、恢复菜单及统一图标。原安装目录不移动，更新不强制更换 sing-box。
-- 仍使用 Python 处理页面、配置生成和本机核心；本次不包含全量 Go/Vue 重写。
+- Go 服务端内嵌 Vue 3 控制台，以 SQLite 保存节点、设置和规则集。
+- 本机与远程 Agent 共享配置校验、运行管理和回退逻辑，WSS 通知配置变化。
+- 支持直连、落地和双端口中转，支持域名、地址和 CIDR 混合编译的 SRS 规则集。
+- 安装脚本提供面板安装、更新、备份、恢复及独立 Agent 管理。
 
-**升级前**：先在面板服务器使用新版 `install.sh` 选择 `1 → 6` 备份，保存到安全位置，再执行 `1 → 2`。远程服务器逐台通过 SSH 执行 `2 → 2`。不需要重新注册。备份包含敏感配置，切勿公开。
-
-下载对应架构的 Agent，使用 SHA256SUMS 校验。安装与升级说明见仓库 README 和 docs/upgrade.md。
+镜像：`ghcr.io/elanvoxx/singgather:v1.0.0`。面板默认监听 `127.0.0.1:8090`。使用本次附件中的 `install.sh` 与 `SHA256SUMS`，不要混用缓存文件。更新前先备份；非 SQLite 部署请全新安装。

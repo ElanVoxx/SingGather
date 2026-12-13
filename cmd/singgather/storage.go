@@ -1,17 +1,10 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	_ "github.com/lib/pq"
 	_ "modernc.org/sqlite"
-	"os"
-	"path/filepath"
-	"time"
 )
 
 type Prefs struct {
@@ -160,115 +153,4 @@ func load(db *sql.DB) (State, error) {
 		}
 	}
 	return s, s.Nodes.valid()
-}
-
-// Decode the ordered v1 snapshot without passing through an unordered Go map.
-func importV1(root string, data []byte) (State, error) {
-	s := blank()
-	d := json.NewDecoder(bytes.NewReader(data))
-	t, e := d.Token()
-	if e != nil || t != json.Delim('{') || !json.Valid(data) {
-		return s, errors.New("v1 数据格式无效")
-	}
-	for d.More() {
-		key, err := d.Token()
-		if err != nil {
-			return s, err
-		}
-		var n Node
-		if err = d.Decode(&n); err != nil {
-			return s, err
-		}
-		n.ID = key.(string)
-		s.Nodes = append(s.Nodes, &n)
-	}
-	read := func(path string, v any) error {
-		b, e := os.ReadFile(path)
-		if e != nil {
-			return e
-		}
-		return json.Unmarshal(b, v)
-	}
-	var auth struct{ Hash string }
-	if err := read(filepath.Join(root, "auth.json"), &auth); err != nil {
-		return s, err
-	}
-	s.Password = auth.Hash
-	if e := read(filepath.Join(root, "preferences.json"), &s.Prefs); e != nil && !os.IsNotExist(e) {
-		return s, e
-	}
-	paths, err := filepath.Glob(filepath.Join(root, "rulesets", "*.json"))
-	if err != nil {
-		return s, err
-	}
-	for _, p := range paths {
-		var r Rule
-		if e := read(p, &r); e != nil {
-			return s, e
-		}
-		if !slug.MatchString(r.Name) || filepath.Base(p) != r.Name+".json" || !bytes.HasPrefix(r.Binary, []byte("SRS")) {
-			return s, errors.New("规则集无效，取消导入")
-		}
-		s.Rules[r.Name] = r
-	}
-	return s, s.Nodes.valid()
-}
-func migrateV1(src, dst, dsn string) error {
-	var data []byte
-	var err error
-	if dsn != "" {
-		db, e := sql.Open("postgres", dsn)
-		if e != nil {
-			return e
-		}
-		defer db.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		tx, e := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-		if e != nil {
-			return e
-		}
-		defer tx.Rollback()
-		err = tx.QueryRowContext(ctx, "SELECT nodes::text FROM sg_state WHERE id=1").Scan(&data)
-	} else {
-		data, err = os.ReadFile(filepath.Join(src, "nodes.json"))
-	}
-	if err != nil {
-		return err
-	}
-	state, err := importV1(src, data)
-	if err != nil {
-		return err
-	}
-	dest, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	dest.Close()
-	ok := false
-	defer func() {
-		if !ok {
-			os.Remove(dst)
-		}
-	}()
-	db, err := openDB(dst)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	if err = state.save(db); err != nil {
-		return err
-	}
-	round, err := load(db)
-	if err != nil {
-		return err
-	}
-	a, _ := json.Marshal(state)
-	b, _ := json.Marshal(round)
-	if !bytes.Equal(a, b) {
-		return errors.New("迁移校验失败")
-	}
-	ok = true
-	fmt.Printf("只读导入并核对 %d 条服务器/节点记录、%d 组规则。\n", len(round.Nodes), len(round.Rules))
-	return nil
 }
