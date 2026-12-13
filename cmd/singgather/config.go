@@ -143,6 +143,9 @@ func source(n, d *Node) string {
 	return netip.PrefixFrom(a, a.BitLen()).String()
 }
 func (ns Nodes) bindings(id string) Nodes {
+	if id == "" {
+		return nil
+	}
 	var b Nodes
 	for _, n := range ns {
 		if n.Target == id {

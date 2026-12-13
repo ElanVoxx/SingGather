@@ -213,3 +213,25 @@ func TestRealRules(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestNewExitsWithoutFormID(t *testing.T) {
+	s := testServer(t)
+	s.Nodes = Nodes{&Node{ID: "a", Role: "agent", Name: "A"}, &Node{ID: "b", Role: "agent", Name: "B"}}
+	add := func(args ...string) *Node {
+		t.Helper()
+		if _, err := s.mutate(values(args...)); err != nil {
+			t.Fatal(err)
+		}
+		return s.Nodes[len(s.Nodes)-1]
+	}
+	entry := add("op", "line", "agent", "a", "role", "relay", "name", "Direct", "ip", "192.0.2.1", "port", "443", "kind", "vless", "sni", "example.org")
+	add("op", "line", "agent", "b", "role", "exit", "name", "Exit", "ip", "192.0.2.2", "port", "8443", "kind", "shadowsocks")
+	dual := add("op", "line", "agent", "b", "role", "dual", "name", "Dual", "ip", "192.0.2.3", "port", "9443", "kind", "shadowsocks")
+	if len(s.Nodes.bindings("")) != 0 || !dual.Dual {
+		t.Fatal("invalid binding")
+	}
+	add("op", "route", "mode", "replace", "id", entry.ID, "target", dual.ID, "source", "192.0.2.1")
+	if _, err := s.mutate(values("op", "edit", "id", dual.ID, "agent", "b", "role", "dual", "name", "Dual", "ip", "2001:db8::1", "port", "9443", "kind", "shadowsocks")); err == nil {
+		t.Fatal("bound exit changed family")
+	}
+}

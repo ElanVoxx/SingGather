@@ -237,8 +237,8 @@ func (s *State) change(f url.Values, port int) (string, error) {
 		if agent == "local" && number(n.In, "listen_port") == port {
 			return "", errors.New("端口已用于管理面板")
 		}
-		if role == "exit" {
-			for _, x := range ns.bindings(id) {
+		if old != nil && role == "exit" {
+			for _, x := range ns.bindings(n.ID) {
 				if source(x, n) == "" {
 					return "", errors.New("请先解除出口绑定再切换地址族")
 				}
