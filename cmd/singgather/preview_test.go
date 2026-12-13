@@ -1,0 +1,215 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"github.com/ElanVoxx/SingGather/internal/engine"
+	"github.com/gorilla/websocket"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func preview(t *testing.T) *server {
+	t.Helper()
+	db, e := openDB(filepath.Join(t.TempDir(), "data.sqlite"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := blank()
+	s.Password = password("test-password", "demo")
+	if e = s.save(db); e != nil {
+		t.Fatal(e)
+	}
+	return newServer(db, s, 8090)
+}
+func values(args ...string) url.Values {
+	v := url.Values{}
+	for i := 0; i < len(args); i += 2 {
+		v.Set(args[i], args[i+1])
+	}
+	return v
+}
+func TestCloneAndReload(t *testing.T) {
+	s := preview(t)
+	change := func(f url.Values) {
+		t.Helper()
+		if _, e := s.mutate(f); e != nil {
+			t.Fatal(e)
+		}
+	}
+	change(values("op", "local"))
+	change(values("op", "line", "role", "relay", "agent", "local", "port", "11000", "ip", "192.0.2.1", "kind", "vless", "name", "entry", "sni", "example.org"))
+	original := s.Nodes[1]
+	link := original.share()
+	change(values("op", "url", "url", "socks5://example.org:1080#Demo"))
+	dest := s.Nodes[2]
+	clone := values("op", "route", "mode", "clone", "target", dest.ID, "id", original.ID, "clone_port", "11001", "clone_name", "relay", "inherit", "on")
+	change(clone)
+	clone.Set("clone_name", "duplicate")
+	if _, e := s.mutate(clone); e == nil {
+		t.Fatal("accepted duplicate")
+	}
+	reloaded, e := load(s.db)
+	if e != nil || len(reloaded.Nodes) != 4 {
+		t.Fatal(e)
+	}
+	if reloaded.Nodes[1].share() != link || reloaded.Nodes[1].Target != "" || reloaded.Nodes[3].Target != dest.ID {
+		t.Fatal("direct entry changed")
+	}
+	if reloaded.Nodes[1].Out["uuid"] != reloaded.Nodes[3].Out["uuid"] {
+		t.Fatal("inherit failed")
+	}
+	data, e := reloaded.Nodes.config(reloaded.Nodes[0], true, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if data.Config["inbounds"].([]M)[0]["listen"] != "0.0.0.0" {
+		t.Fatal("wildcard")
+	}
+	if len(sub(data.Config, "route")["rules"].([]M)) != 1 {
+		t.Fatal("routing")
+	}
+}
+func TestAccess(t *testing.T) {
+	s := preview(t)
+	h := s.handler()
+	call := func(path string, f url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+		method := "GET"
+		if f != nil {
+			method = "POST"
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader(f.Encode()))
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	if call("/api/panel", nil, nil).Code != 401 {
+		t.Fatal("admin required")
+	}
+	w := call("/api/session", nil, nil)
+	var d M
+	json.Unmarshal(w.Body.Bytes(), &d)
+	old := w.Result().Cookies()[0]
+	w = call("/api/login", values("csrf", str(d, "csrf"), "password", "test-password"), old)
+	if w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	cookie := w.Result().Cookies()[0]
+	if call("/api/change", values("op", "local"), cookie).Code != 403 {
+		t.Fatal("csrf")
+	}
+	if call("/api/panel", nil, old).Code != 401 {
+		t.Fatal("session rotation")
+	}
+	if call("/api/panel", nil, cookie).Code != 200 {
+		t.Fatal("login")
+	}
+}
+func TestRemoteNotify(t *testing.T) {
+	s := preview(t)
+	secret := randomKey()
+	s.Nodes = Nodes{&Node{ID: "a", Hash: hash(secret), Role: "agent", Name: "A"}}
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+	c, _, e := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/agent/ws", http.Header{"Authorization": {secret}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(4 * time.Second))
+	if e = c.WriteMessage(websocket.TextMessage, []byte("push=1&direct_resolver=1&wildcard_listen=1")); e != nil {
+		t.Fatal(e)
+	}
+	var d Desired
+	if e = c.ReadJSON(&d); e != nil || d.Rev == "" {
+		t.Fatal(e)
+	}
+	c.SetPingHandler(func(msg string) error {
+		if msg != "sync" {
+			t.Errorf("unexpected signal")
+		}
+		return c.WriteMessage(websocket.TextMessage, []byte("push=1&direct_resolver=1&wildcard_listen=1"))
+	})
+	s.mu.Lock()
+	_, e = s.mutate(values("op", "control", "id", "a", "cmd", "pause"))
+	s.mu.Unlock()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = c.ReadJSON(&d); e != nil || !d.Paused {
+		t.Fatal("not notified", e)
+	}
+}
+func TestRealLocal(t *testing.T) {
+	bin, e := exec.LookPath("sing-box")
+	if e != nil {
+		t.Skip("requires sing-box")
+	}
+	s := preview(t)
+	s.Nodes = Nodes{&Node{ID: "local", Role: "agent", Name: "local"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	steps := 0
+	err := engine.RunLocal(ctx, dir, bin, s.wake, func(f url.Values) []byte {
+		b, delay := s.heartbeat("local", f)
+		if delay != 0 {
+			steps++
+			switch steps {
+			case 1:
+				s.mutate(values("op", "control", "id", "local", "cmd", "pause"))
+			case 2:
+				if f.Get("core_state") != "paused" {
+					t.Error("not paused")
+				}
+				s.mutate(values("op", "control", "id", "local", "cmd", "resume"))
+			case 3:
+				cancel()
+			}
+			return []byte("{}")
+		}
+		return b
+	})
+	if err != nil || steps != 3 {
+		t.Fatal(err, steps)
+	}
+	if _, err = os.Stat(filepath.Join(dir, "live.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestRealRules(t *testing.T) {
+	if _, e := exec.LookPath("sing-box"); e != nil {
+		t.Skip("requires sing-box")
+	}
+	s := preview(t)
+	f := values("slug", "sample", "domains", "example.org\n192.0.2.1\n2001:db8::/48", "public", "on")
+	if e := s.editRule(context.Background(), f); e != nil {
+		t.Fatal(e)
+	}
+	w := httptest.NewRecorder()
+	s.handler().ServeHTTP(w, httptest.NewRequest("GET", "/share/sample.srs", nil))
+	if w.Code != 200 || !strings.HasPrefix(w.Body.String(), "SRS") {
+		t.Fatal(w.Code)
+	}
+	f.Set("revision", s.Rules["sample"].Revision)
+	f.Set("delete", "1")
+	if e := s.editRule(context.Background(), f); e != nil {
+		t.Fatal(e)
+	}
+	r, e := load(s.db)
+	if e != nil || len(r.Rules) != 0 {
+		t.Fatal(e)
+	}
+}

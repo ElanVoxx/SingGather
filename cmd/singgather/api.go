@@ -1,0 +1,309 @@
+package main
+
+import (
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"golang.org/x/crypto/scrypt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type session struct {
+	csrf  string
+	since time.Time
+	admin bool
+}
+type server struct {
+	State
+	db           *sql.DB
+	mu, compiler sync.Mutex
+	port         int
+	attempts     []time.Time
+	activeUntil  time.Time
+	sessions     map[string]session
+	tickets      map[string]ticket
+	reports      map[string]*report
+	cache        map[string]Desired
+	wake         chan struct{}
+	events       []M
+}
+
+func newServer(db *sql.DB, state State, port int) *server {
+	return &server{db: db, State: state, port: port, sessions: map[string]session{}, tickets: map[string]ticket{}, reports: map[string]*report{}, cache: map[string]Desired{}, wake: make(chan struct{}, 1), events: []M{}}
+}
+func password(pwd, salt string) string {
+	raw, err := scrypt.Key([]byte(pwd), []byte(salt), 32768, 8, 1, 64)
+	if err != nil {
+		return ""
+	}
+	return "scrypt:32768:8:1$" + salt + "$" + hex.EncodeToString(raw)
+}
+func verify(raw, pwd string) bool {
+	fields := strings.Split(raw, "$")
+	return len(fields) == 3 && fields[0] == "scrypt:32768:8:1" && subtle.ConstantTimeCompare([]byte(raw), []byte(password(pwd, fields[1]))) == 1
+}
+func jsonOut(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+func fail(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(M{"error": msg})
+}
+func (s *server) session(w http.ResponseWriter, r *http.Request, create bool) (string, session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for id, sess := range s.sessions {
+		if now.Sub(sess.since) >= time.Duration(s.Prefs.Hours)*time.Hour || !sess.admin && now.Sub(sess.since) > 10*time.Minute {
+			delete(s.sessions, id)
+		}
+	}
+	key := ""
+	if c, err := r.Cookie("sg_session"); err == nil {
+		key = c.Value
+	}
+	sess, exists := s.sessions[key]
+	if create && !exists && len(s.sessions) < 4096 {
+		key = token(32)
+		sess = session{token(24), now, false}
+		s.sessions[key] = sess
+		s.cookie(w, key)
+	}
+	return key, sess
+}
+func (s *server) cookie(w http.ResponseWriter, id string) {
+	http.SetCookie(w, &http.Cookie{Name: "sg_session", Value: id, HttpOnly: true, Secure: s.Prefs.Secure, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: s.Prefs.Hours * 3600})
+}
+func (s *server) login(w http.ResponseWriter, r *http.Request, key string) {
+	s.mu.Lock()
+	now := time.Now()
+	for len(s.attempts) > 0 && now.Sub(s.attempts[0]) >= time.Minute {
+		s.attempts = s.attempts[1:]
+	}
+	if len(s.attempts) >= s.Prefs.Attempts {
+		s.mu.Unlock()
+		fail(w, 429, "尝试过多，请稍后再试")
+		return
+	}
+	s.attempts = append(s.attempts, now)
+	pwd := s.Password
+	s.mu.Unlock()
+	if !verify(pwd, r.PostFormValue("password")) {
+		fail(w, 403, "密码错误")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, key)
+	s.attempts = nil
+	key = token(32)
+	sess := session{token(24), now, true}
+	s.sessions[key] = sess
+	s.cookie(w, key)
+	s.activeUntil = now.Add(2 * time.Minute)
+	jsonOut(w, M{"csrf": sess.csrf, "admin": true})
+}
+func (s *server) status(full bool) M {
+	states, seen, cores, ips, latency := M{}, M{}, M{}, M{}, M{}
+	list := []M{}
+	for _, n := range s.Nodes.ordered() {
+		id := n.ID
+		rep := s.reports[id]
+		if n.Role == "agent" {
+			states[id] = "离线"
+			if rep != nil {
+				age := int(time.Since(rep.At).Seconds())
+				seen[id] = age
+				cores[id] = rep.Core
+				ips[id] = rep.IPs
+				latency[id] = rep.Latency
+				if age <= max(45, 2*rep.Interval+10) {
+					states[id] = rep.Status
+				}
+			}
+		}
+		if !full {
+			continue
+		}
+		item := M{"id": id, "name": n.Name, "role": n.Role, "agent": n.Agent, "strategy": n.Strategy, "panel": n.Panel, "note": n.Note, "dual": n.Dual, "target": n.Target, "via": n.Via, "source": n.Source, "key": n.key(), "ip": n.ip(), "kind": n.Out["type"], "port": n.Out["server_port"], "server": n.Out["server"], "method": n.Out["method"], "sni": str(sub(n.Out, "tls"), "server_name")}
+		bound := n.Role == "exit" && len(s.Nodes.bindings(id)) > 0
+		item["bound"] = bound
+		if n.Role == "relay" || n.Dual && !bound {
+			item["link"] = n.share()
+		}
+		list = append(list, item)
+	}
+	out := M{"states": states, "seen": seen, "cores": cores, "addresses": ips, "latency": latency}
+	if full {
+		rules := []Rule{}
+		for _, r := range s.Rules {
+			r.Binary = nil
+			rules = append(rules, r)
+		}
+		slices.SortFunc(rules, func(a, b Rule) int { return strings.Compare(a.Name, b.Name) })
+		out["nodes"] = list
+		out["prefs"] = s.Prefs
+		out["rules"] = rules
+		out["events"] = s.events
+	}
+	return out
+}
+func (s *server) mutate(f url.Values) (M, error) {
+	next := s.State
+	next.Nodes = s.Nodes.clone()
+	id, e := next.change(f, s.port)
+	if e != nil {
+		return nil, e
+	}
+	if e = next.save(s.db); e != nil {
+		return nil, e
+	}
+	s.State = next
+	s.cache = map[string]Desired{}
+	for k, r := range s.reports {
+		a := s.Nodes.get(k)
+		if a == nil {
+			delete(s.reports, k)
+			delete(s.tickets, k)
+			continue
+		}
+		if r.Rev != s.desired(a, 3).Rev || f.Get("id") == k && (f.Get("op") == "control" || f.Get("op") == "retry") {
+			r.Status = "待下发"
+		}
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+	changes.notify()
+	out := M{"saved": true}
+	if id != "" {
+		code := randomKey()
+		s.tickets[id] = ticket{hash(code), time.Now().Add(10 * time.Minute)}
+		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.0/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, next.Nodes.get(id).Panel, code)
+	}
+	return out, nil
+}
+func (s *server) preferences(f url.Values) error {
+	h, _ := strconv.Atoi(f.Get("hours"))
+	a, _ := strconv.Atoi(f.Get("attempts"))
+	i, _ := strconv.Atoi(f.Get("idle"))
+	if !slices.Contains([]int{1, 4, 8, 24}, h) || !slices.Contains([]int{5, 10, 20}, a) || !slices.Contains([]int{5, 15, 30, 45}, i) {
+		return errors.New("无效设置")
+	}
+	next := s.State
+	next.Prefs = Prefs{h, a, i, f.Get("sharing") == "on", f.Get("secure") == "on"}
+	if e := next.save(s.db); e != nil {
+		return e
+	}
+	s.State = next
+	return nil
+}
+func (s *server) api(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	key, se := s.session(w, r, path == "/api/session")
+	if path == "/api/session" && r.Method == "GET" {
+		jsonOut(w, M{"admin": se.admin, "csrf": se.csrf})
+		return
+	}
+	post := r.Method == "POST"
+	if post && (r.ParseForm() != nil || se.csrf == "" || r.PostForm.Get("csrf") != se.csrf) {
+		fail(w, 403, "请刷新页面重新登录")
+		return
+	}
+	if path == "/api/login" && post {
+		s.login(w, r, key)
+		return
+	}
+	if !se.admin {
+		fail(w, 401, "请重新登录")
+		return
+	}
+	if path == "/api/rulesets" && post {
+		if e := s.editRule(r.Context(), r.PostForm); e != nil {
+			fail(w, 400, e.Error())
+			return
+		}
+		jsonOut(w, M{"saved": true})
+		return
+	}
+	if path == "/api/hardware" && !post {
+		jsonOut(w, hardware())
+		return
+	}
+	if path == "/api/check-core" && post {
+		checkVersion(w)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if post {
+		s.activeUntil = time.Now().Add(120 * time.Second)
+		f := r.PostForm
+		switch {
+		case path == "/api/logout":
+			delete(s.sessions, key)
+			jsonOut(w, M{"saved": true})
+			return
+		case path == "/api/preferences":
+			if e := s.preferences(f); e != nil {
+				fail(w, 400, e.Error())
+				return
+			}
+			s.cookie(w, key)
+			jsonOut(w, M{"saved": true})
+			return
+		case path == "/api/order":
+			f.Set("op", "order")
+		case strings.HasPrefix(path, "/api/retry/"):
+			f.Set("op", "retry")
+			f.Set("id", strings.TrimPrefix(path, "/api/retry/"))
+		case path == "/api/change":
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		result, e := s.mutate(f)
+		if e != nil {
+			fail(w, 400, e.Error())
+			return
+		}
+		jsonOut(w, result)
+		return
+	}
+	switch {
+	case path == "/api/panel" || path == "/api/status":
+		jsonOut(w, s.status(path == "/api/panel"))
+	case path == "/api/logs":
+		jsonOut(w, M{"events": s.events})
+	case strings.HasPrefix(path, "/api/config/"):
+		id := strings.TrimPrefix(path, "/api/config/")
+		a := s.Nodes.get(id)
+		if a == nil || a.Role != "agent" {
+			http.NotFound(w, r)
+			return
+		}
+		out := M{"name": a.Name, "target": masked(s.desired(a, 3))}
+		if rep := s.reports[id]; rep != nil {
+			out["reason"] = rep.Reason
+			out["state"] = rep.Status
+			if rep.Rev != "" && rep.Rev == str(rep.Confirmed, "rev") {
+				out["current"] = rep.Confirmed
+			}
+		}
+		jsonOut(w, out)
+	default:
+		http.NotFound(w, r)
+	}
+}

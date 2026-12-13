@@ -1,5 +1,7 @@
 # <img src="docs/brand/icon-192.png" width="40" alt=""> SingGather · 星聚
 
+> 当前分支是 [v2 隔离预览](docs/v2-preview.md)。以下安装命令仍安装 v1 正式版。
+
 原名 SingboxGather。一个面向 Linux VPS 的轻量 sing-box 管理面板。在同一处管理本机和远程服务器，配置直连、中转和落地节点，发布自定义 SRS 规则集。
 
 ## 安装

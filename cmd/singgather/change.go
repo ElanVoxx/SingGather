@@ -1,0 +1,251 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+var endpointPattern = regexp.MustCompile(`^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`)
+
+func (s *State) change(f url.Values, port int) (string, error) {
+	ns := s.Nodes
+	id := f.Get("id")
+	op := f.Get("op")
+	n := ns.get(id)
+	name := strings.TrimSpace(f.Get("name"))
+	bad := errors.New("节点或参数已变更，请刷新重试")
+	if n == nil && !slices.Contains([]string{"local", "agent", "url", "line", "order"}, op) {
+		return "", bad
+	}
+	if name != "" {
+		for _, other := range ns {
+			if other.Name == name && (other != n || op == "agent" || op == "line" || op == "url") {
+				return "", errors.New("名称重复")
+			}
+		}
+	}
+	switch op {
+	case "local":
+		if ns.get("local") != nil {
+			return "", bad
+		}
+		s.Nodes = append(ns, &Node{ID: "local", Name: "面板本机", Role: "agent"})
+	case "agent", "reissue":
+		host := strings.TrimSuffix(f.Get("panel"), "/")
+		if !endpointPattern.MatchString(host) {
+			return "", errors.New("请填写不含路径的 HTTPS 面板地址")
+		}
+		u, e := url.Parse(host)
+		if e != nil {
+			return "", bad
+		}
+		if u.Port() != "" {
+			p, _ := strconv.Atoi(u.Port())
+			if p < 1 || p > 65535 {
+				return "", bad
+			}
+		}
+		if op == "agent" {
+			n = &Node{ID: token(8), Name: name, Role: "agent"}
+			s.Nodes = append(ns, n)
+		}
+		if n.Role != "agent" || n.ID == "local" {
+			return "", bad
+		}
+		n.Panel = host
+		return n.ID, nil
+	case "control", "strategy", "rename", "retry":
+		if n.Role != "agent" {
+			return "", bad
+		}
+		switch op {
+		case "rename":
+			n.Name = name
+		case "strategy":
+			n.Strategy = f.Get("strategy")
+		case "retry":
+			n.Gen++
+		case "control":
+			switch f.Get("cmd") {
+			case "pause":
+				n.Paused = true
+			case "resume":
+				n.Paused = false
+			case "restart":
+				n.Paused = false
+				n.Gen++
+			default:
+				return "", bad
+			}
+		}
+	case "delete":
+		for _, x := range ns {
+			if x.Agent == id || x.Target == id {
+				return "", errors.New("请先解除引用此节点的线路")
+			}
+		}
+		s.Nodes = slices.DeleteFunc(ns, func(x *Node) bool { return x.ID == id })
+	case "order":
+		group := f.Get("group")
+		if group != "nodes" && group != "servers" {
+			return "", bad
+		}
+		ids := f["id"]
+		seen := map[string]bool{}
+		for _, k := range ids {
+			x := ns.get(k)
+			if x == nil || seen[k] || (x.Role == "agent") != (group == "servers") {
+				return "", bad
+			}
+			seen[k] = true
+		}
+		i, rank := 0, 0
+		for _, x := range ns.ordered() {
+			if (x.Role == "agent") != (group == "servers") {
+				continue
+			}
+			if seen[x.ID] {
+				x = ns.get(ids[i])
+				i++
+			}
+			x.Rank = ptr(rank)
+			rank++
+		}
+	case "url", "edit_url":
+		if op == "url" {
+			n = &Node{ID: token(8), Role: "exit"}
+			s.Nodes = append(ns, n)
+		}
+		if n.Agent != "" || n.Role != "exit" {
+			return "", bad
+		}
+		if raw := f.Get("url"); raw != "" || op == "url" {
+			o, label, err := external(raw)
+			if err != nil {
+				return "", err
+			}
+			n.Out = o
+			if name == "" {
+				name = label
+			}
+			if name == "" {
+				name = fmt.Sprintf("%s:%v", o["server"], o["server_port"])
+			}
+		}
+		if name != "" {
+			n.Name = name
+		}
+		n.Note = f.Get("note")
+	case "route":
+		if n.Role != "relay" || !f.Has("target") {
+			return "", bad
+		}
+		target := f.Get("target")
+		d := ns.get(target)
+		var via M
+		src := ""
+		if target != "" {
+			if d == nil || d.Role != "exit" || d.Agent == n.Agent {
+				return "", bad
+			}
+			if f.Has("exit_host") || f.Has("exit_port") {
+				host := strings.TrimSpace(f.Get("exit_host"))
+				p, _ := strconv.Atoi(f.Get("exit_port"))
+				if p < 1 || p > 65535 {
+					return "", errors.New("落地连接端口无效")
+				}
+				if host != str(d.Out, "server") {
+					ip := address(host)
+					if !ip.IsValid() || d.Agent != "" && ip.BitLen() != address(str(d.In, "listen")).BitLen() {
+						return "", errors.New("落地 IP 无效或地址族不匹配")
+					}
+				}
+				if host != str(d.Out, "server") || p != number(d.Out, "server_port") {
+					via = M{"server": host, "server_port": p}
+				}
+			}
+			if d.Agent != "" {
+				src = f.Get("source")
+				if src == "" || source(&Node{Source: src}, d) == "" {
+					return "", errors.New("请填写实际出口 IP，地址族需与落地相同")
+				}
+			}
+		}
+		if f.Get("mode") == "clone" {
+			if n.Target != "" || d == nil {
+				return "", bad
+			}
+			a := f.Get("clone_ip")
+			if a == "" {
+				a = n.ip()
+			}
+			if address(a).BitLen() != address(n.ip()).BitLen() {
+				return "", errors.New("分享 IP 地址族不匹配")
+			}
+			lc := url.Values{"op": {"line"}, "agent": {n.Agent}, "role": {"relay"}, "name": {f.Get("clone_name")}, "ip": {a}, "port": {f.Get("clone_port")}, "kind": {str(n.In, "type")}, "method": {str(n.In, "method")}, "sni": {str(sub(n.In, "tls"), "server_name")}}
+			if _, e := s.change(lc, port); e != nil {
+				return "", e
+			}
+			c := s.Nodes[len(ns)]
+			if f.Get("inherit") == "on" {
+				if e := c.build(lc, n); e != nil {
+					return "", e
+				}
+			}
+			n = c
+		} else if f.Get("mode") != "replace" {
+			return "", bad
+		}
+		n.Target, n.Source, n.Via = target, src, via
+	case "line", "edit":
+		role := f.Get("role")
+		dual := role == "dual" || f.Get("dual") == "on"
+		if role == "dual" {
+			role = "exit"
+		}
+		agent := f.Get("agent")
+		if a := ns.get(agent); a == nil || a.Role != "agent" {
+			return "", bad
+		}
+		var old *Node
+		if op == "edit" {
+			if n.Agent != agent || n.Role != role {
+				return "", bad
+			}
+			copy := *n
+			old = &copy
+		} else {
+			rank := 0
+			for _, x := range ns.ordered() {
+				if x.Role != "agent" {
+					x.Rank = ptr(rank)
+					rank++
+				}
+			}
+			n = &Node{ID: token(8), Agent: agent, Role: role, Rank: ptr(rank)}
+			s.Nodes = append(ns, n)
+		}
+		n.Name, n.Note, n.Dual = name, f.Get("note"), dual && role == "exit"
+		if e := n.build(f, old); e != nil {
+			return "", e
+		}
+		if agent == "local" && number(n.In, "listen_port") == port {
+			return "", errors.New("端口已用于管理面板")
+		}
+		if role == "exit" {
+			for _, x := range ns.bindings(id) {
+				if source(x, n) == "" {
+					return "", errors.New("请先解除出口绑定再切换地址族")
+				}
+			}
+		}
+	default:
+		return "", bad
+	}
+	return "", nil
+}

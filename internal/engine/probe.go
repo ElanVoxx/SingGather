@@ -1,10 +1,11 @@
-package main
+package engine
 
 import (
 	"encoding/json"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ type measurement struct {
 	ms          int64
 }
 type sampler struct {
+	dir     string
 	rev     string
 	exits   []exitEndpoint
 	due     map[string]time.Time
@@ -44,7 +46,7 @@ func (s *sampler) report(f url.Values, rev string) {
 		}
 	}
 	if s.rev != rev {
-		data, err := os.ReadFile(live)
+		data, err := os.ReadFile(filepath.Join(s.dir, live))
 		var cfg struct {
 			Outbounds []exitEndpoint `json:"outbounds"`
 		}

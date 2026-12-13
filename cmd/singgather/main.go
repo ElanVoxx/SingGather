@@ -1,0 +1,171 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"github.com/ElanVoxx/SingGather/internal/engine"
+	"github.com/ElanVoxx/SingGather/web"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func (s *server) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if s.db.Ping() != nil {
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("GET /agent/ws", s.ws)
+	mux.HandleFunc("POST /install", s.enroll)
+	mux.HandleFunc("POST /sync", s.syncHTTP)
+	mux.HandleFunc("GET /share/{file}", s.share)
+	mux.HandleFunc("GET /api/", s.api)
+	mux.HandleFunc("POST /api/", s.api)
+	mux.Handle("GET /", web.Handler())
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+		r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		mux.ServeHTTP(w, r)
+	})
+}
+func (s *server) local(ctx context.Context, folder string) {
+	for ctx.Err() == nil {
+		err := engine.RunLocal(ctx, folder, "sing-box", s.wake, func(f url.Values) []byte {
+			b, delay := s.heartbeat("local", f)
+			if delay != 0 {
+				return []byte("{}")
+			}
+			return b
+		})
+		if err != nil {
+			log.Print(err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+func run() error {
+	dir := os.Getenv("SG_DATA")
+	if dir == "" {
+		dir = "data-v2"
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "singgather.sqlite")
+	cmd := "serve"
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+	if cmd == "import-v1" {
+		if len(os.Args) != 3 {
+			return errors.New("import-v1 需要源目录")
+		}
+		return migrateV1(os.Args[2], path, os.Getenv("DATABASE_URL"))
+	}
+	if cmd != "password" {
+		if _, e := os.Stat(path); e != nil {
+			return errors.New("请先设置密码或执行只读迁移")
+		}
+	}
+	db, err := openDB(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err = os.Chmod(path, 0600); err != nil {
+		return err
+	}
+	state, err := load(db)
+	if cmd == "password" {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		sc := bufio.NewScanner(os.Stdin)
+		if !sc.Scan() || len(sc.Text()) < 12 {
+			return errors.New("密码至少 12 位")
+		}
+		state.Password = password(sc.Text(), token(16))
+		return state.save(db)
+	}
+	if err != nil {
+		return err
+	}
+	if cmd == "verify" {
+		for _, n := range state.Nodes {
+			if n.Role == "agent" {
+				d, e := state.Nodes.config(n, true, true)
+				if e != nil {
+					return e
+				}
+				fmt.Println(n.ID, d.Rev)
+			}
+		}
+		return nil
+	}
+	if cmd == "backup" {
+		if len(os.Args) != 3 {
+			return errors.New("backup 需要未占用的输出路径")
+		}
+		_, err = db.Exec("VACUUM INTO ?", os.Args[2])
+		return err
+	}
+	if cmd != "serve" {
+		return errors.New("未知操作")
+	}
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8090"
+	}
+	p, e := strconv.Atoi(port)
+	if e != nil || p < 1 || p > 65535 {
+		return errors.New("面板端口无效")
+	}
+	if state.Password == "" || !strings.HasPrefix(state.Password, "scrypt:32768:8:1$") {
+		return errors.New("密码格式不兼容，请先重置")
+	}
+	s := newServer(db, state, p)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if _, e := exec.LookPath("sing-box"); e == nil {
+		localDone := make(chan struct{})
+		go func() { defer close(localDone); s.local(ctx, filepath.Join(dir, "local")) }()
+		defer func() { cancel(); <-localDone }()
+	} else if state.Nodes.get("local") != nil {
+		return errors.New("本机节点需要 sing-box")
+	}
+	srv := http.Server{Addr: "127.0.0.1:" + port, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 65 * time.Second}
+	go func() { <-ctx.Done(); srv.Close() }()
+	log.Printf("SingGather v2 preview · %s", srv.Addr)
+	if e = srv.ListenAndServe(); e != http.ErrServerClosed {
+		return e
+	}
+	return nil
+}
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
