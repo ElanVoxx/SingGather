@@ -91,15 +91,13 @@ class Cases(unittest.TestCase):
             panel, "store", Path(d) / "nodes.json"
         ):
             nodes = {"a": dict(role="agent", name="A")}
-            panel.change(
-                nodes, line(ip="2001:db8::1", port=51231, sni="addons.mozilla.org")
-            )
+            panel.change(nodes, line(ip="2001:db8::1", port=35101, sni="example.org"))
             entry = list(nodes)[-1]
             panel.change(
                 nodes,
                 dict(
                     op="url",
-                    url=f"ss://2022-blake3-aes-256-gcm:{base64.b64encode(bytes(32)).decode()}@192.0.2.9:51231#exit",
+                    url=f"ss://2022-blake3-aes-256-gcm:{base64.b64encode(bytes(32)).decode()}@192.0.2.9:35101#exit",
                 ),
             )
             target = list(nodes)[-1]
@@ -120,7 +118,7 @@ class Cases(unittest.TestCase):
                     clone_ip="2001:db8::1",
                     inherit="on",
                     exit_host="192.0.2.9",
-                    exit_port="51231",
+                    exit_port="35101",
                 )
                 return client.post(
                     "/?page=nodes",
@@ -130,9 +128,9 @@ class Cases(unittest.TestCase):
 
             self.assertIn("新入口监听端口", submit().json["error"])
             self.assertIn(
-                "节点 IP", submit(clone_port=51232, clone_ip="bad").json["error"]
+                "节点 IP", submit(clone_port=35102, clone_ip="bad").json["error"]
             )
-            self.assertEqual(submit(clone_port=51232).json, {"saved": True})
+            self.assertEqual(submit(clone_port=35102).json, {"saved": True})
             saved = panel.read()
             self.assertEqual(saved[entry], nodes[entry])
             cfg = config(saved, "a")
@@ -140,7 +138,7 @@ class Cases(unittest.TestCase):
             a, b = cfg["inbounds"]
             self.assertEqual(
                 [(i["listen"], i["listen_port"]) for i in (a, b)],
-                [("::", 51231), ("::", 51232)],
+                [("::", 35101), ("::", 35102)],
             )
             self.assertEqual(a["users"], b["users"])
             self.assertEqual(a["tls"], b["tls"])
@@ -150,7 +148,7 @@ class Cases(unittest.TestCase):
                 [r["inbound"] for r in cfg["route"]["rules"] if r["action"] == "route"],
                 [[b["tag"]]],
             )
-            self.assertEqual(cfg["outbounds"][1]["server_port"], 51231)
+            self.assertEqual(cfg["outbounds"][1]["server_port"], 35101)
             if shutil.which("sing-box"):
                 path = Path(d) / "two-ports.json"
                 path.write_text(json.dumps(cfg))
@@ -403,6 +401,33 @@ class Cases(unittest.TestCase):
             self.assertEqual(config(nodes, "a"), config(updated, "a"))
             data.update(id=["a"])
             self.assertEqual(c.post("/api/order", data=data).status_code, 409)
+
+    def test_new_nodes_append_after_manual_sort(self):
+        nodes = {"a": dict(role="agent", name="A")}
+        for i in range(3):
+            panel.change(nodes, line(name=str(i), port=9000 + i))
+        first, middle, last = list(nodes)[1:]
+        nodes[last]["rank"], nodes[first]["rank"] = 0, 2
+        panel.change(nodes, dict(op="url", url="socks5://example.org:1080#test"))
+        target = list(nodes)[-1]
+        panel.change(nodes, line(name="new", port=9100))
+        normal = list(nodes)[-1]
+        panel.change(
+            nodes,
+            dict(
+                op="route",
+                mode="clone",
+                id=first,
+                target=target,
+                clone_port="9101",
+                clone_name="via exit",
+            ),
+        )
+        relay = list(nodes)[-1]
+        self.assertEqual(
+            [k for k in panel.display_order(nodes) if nodes[k].get("agent") == "a"],
+            [last, middle, first, normal, relay],
+        )
 
     def test_links(self):
         key = base64.b64encode(bytes(32)).decode()

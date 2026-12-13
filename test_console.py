@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import panel
-from console_ui import Console, domains, compile_srs
+from console_ui import Console, parse_items, compile_srs, rule_source
 
 
 class ConsoleTests(unittest.TestCase):
@@ -31,10 +31,14 @@ class ConsoleTests(unittest.TestCase):
 
     def test_domains(self):
         self.assertEqual(
-            domains("OKEmby.org.\nfeimu.tv,okemby.org"), ["okemby.org", "feimu.tv"]
+            parse_items("EXAMPLE.org.\nexample.net,example.org"),
+            ["example.org", "example.net"],
         )
         for bad in [
-            "127.0.0.1",
+            "192.0.2.256",
+            "192.0.2.8/24",
+            "2001:db8::/129",
+            "fe80::1%eth0",
             "a/b.net",
             "https://example.org",
             "*.tv",
@@ -43,13 +47,48 @@ class ConsoleTests(unittest.TestCase):
             "",
         ]:
             with self.assertRaises(ValueError):
-                domains(bad)
+                parse_items(bad)
+
+    def test_mixed(self):
+        items = parse_items(
+            "example.org\n192.0.2.8\n192.0.2.8/32\n198.51.100.0/24\n2001:db8::1\n2001:db8:1::/48"
+        )
+        self.assertEqual(
+            rule_source(items)["rules"],
+            [
+                {"domain_suffix": ["example.org"]},
+                {
+                    "ip_cidr": [
+                        "192.0.2.8/32",
+                        "198.51.100.0/24",
+                        "2001:db8::1/128",
+                        "2001:db8:1::/48",
+                    ]
+                },
+            ],
+        )
+        self.assertEqual(rule_source(["::1"])["rules"], [{"ip_cidr": ["::1/128"]}])
+
+    def test_cleanup(self):
+        self.ui.folder.mkdir()
+        tmp = self.ui.folder / "sample.tmp"
+        tmp.write_text("interrupted")
+        Console(self.root)
+        self.assertFalse(tmp.exists())
+        path = self.ui.folder / "sample.json"
+        path.write_text("current")
+        with patch.object(Path, "replace", side_effect=OSError), self.assertRaises(
+            OSError
+        ):
+            panel.save(path, {"new": True})
+        self.assertFalse(tmp.exists())
+        self.assertEqual(path.read_text(), "current")
 
     def test_publish(self):
-        url = "/share/emby.srs"
+        url = "/share/sample.srs"
         api = "/api/rulesets"
         form = dict(
-            slug="emby", domains="okemby.org\nfeimu.tv", csrf="abc", public="on"
+            slug="sample", domains="example.org\nexample.net", csrf="abc", public="on"
         )
         self.assertEqual(self.guest.post(api, data=form).status_code, 403)
         self.assertEqual(
@@ -72,7 +111,7 @@ class ConsoleTests(unittest.TestCase):
         )
         for path in [
             "/share/",
-            "/share/emby.json",
+            "/share/sample.json",
             "/share/../auth.srs",
             "/share/%2e%2e%2fauth.srs",
         ]:
@@ -83,8 +122,10 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(self.client.post(api, data=form).status_code, 400)
         self.assertEqual(self.guest.get(url).data, b"SRSfirst")
         with patch("console_ui.compile_srs", return_value=b"SRSnext"):
-            self.client.post(api, data=form | {"domains": "feimu.tv"})
+            self.client.post(api, data=form | {"domains": "example.net"})
         self.assertEqual(self.guest.get(url).data, b"SRSnext")
+        self.assertEqual([x.name for x in self.ui.folder.iterdir()], ["sample.json"])
+        self.assertNotIn("example.org", (self.ui.folder / "sample.json").read_text())
         self.ui.options["sharing"] = False
         self.assertEqual(self.guest.get(url).status_code, 404)
         self.ui.options["sharing"] = True
@@ -96,6 +137,7 @@ class ConsoleTests(unittest.TestCase):
         form.update(delete="1", revision=self.ui.listing()[0]["revision"])
         self.assertTrue(self.client.post(api, data=form).json["saved"])
         self.assertFalse(self.ui.listing())
+        self.assertEqual(list(self.ui.folder.iterdir()), [])
 
     def test_settings(self):
         form = dict(csrf="abc", hours=8, attempts=5, idle=45)
@@ -116,7 +158,11 @@ class ConsoleTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("sing-box"), "requires sing-box")
     def test_compile(self):
-        self.assertTrue(compile_srs(["okemby.org", "feimu.tv"]).startswith(b"SRS"))
+        self.assertTrue(
+            compile_srs(["example.org", "192.0.2.8", "2001:db8::/48"]).startswith(
+                b"SRS"
+            )
+        )
 
     def test_heartbeat(self):
         nodes = panel.Snapshot(

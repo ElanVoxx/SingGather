@@ -11,7 +11,7 @@ script = (Path(__file__).resolve().parents[1] / "install.sh").read_text(encoding
 assert script.count("<<'PYUFW'") == 1
 fw = {"__name__": "sg_ufw"}
 exec(script.split("<<'PYUFW'\n")[1].split("\nPYUFW")[0], fw)
-owned = "51231                     ALLOW       Anywhere                   # SingboxGather-auto\n51231 (v6)                ALLOW       Anywhere (v6)              # SingboxGather-auto\n"
+owned = "35101                     ALLOW       Anywhere                   # SingboxGather-auto\n35101 (v6)                ALLOW       Anywhere (v6)              # SingboxGather-auto\n"
 
 
 class Firewall(unittest.TestCase):
@@ -23,35 +23,35 @@ class Firewall(unittest.TestCase):
 
     def test_plan(self):
         plan = fw["plan"]
-        self.assertEqual(plan(owned, {51231}, {51231}, set()), ([], [], []))
-        self.assertEqual(plan(owned, {51232}, {51232}, set()), ([51232], [51231], []))
-        self.assertEqual(plan(owned, set(), set(), set()), ([], [51231], []))
+        self.assertEqual(plan(owned, {35101}, {35101}, set()), ([], [], []))
+        self.assertEqual(plan(owned, {35102}, {35102}, set()), ([35102], [35101], []))
+        self.assertEqual(plan(owned, set(), set(), set()), ([], [35101], []))
         self.assertEqual(
-            plan(owned + "51231 ALLOW Anywhere # admin\n", set(), set(), set()),
+            plan(owned + "35101 ALLOW Anywhere # admin\n", set(), set(), set()),
             ([], [], []),
         )
         self.assertEqual(
             plan(
-                "51231/tcp ALLOW Anywhere\n5000:5020/udp DENY Anywhere\n",
-                {51231, 5005},
-                {51231, 5005},
+                "35101/tcp ALLOW Anywhere\n5000:5020/udp DENY Anywhere\n",
+                {35101, 5005},
+                {35101, 5005},
                 set(),
             ),
-            ([], [], [5005, 51231]),
+            ([], [], [5005, 35101]),
         )
         self.assertEqual(plan("", {1234}, set(), set()), ([], [], []))
 
     def test_sockets(self):
         fw["managed_pid"] = lambda pid, port, cfg: pid in ("1", "12")
         active, blocked = fw["listeners"](
-            """tcp LISTEN 0 4096 *:51231 *:* users:(("sing-box",pid=12,fd=5))
-udp UNCONN 0 0 0.0.0.0:51231 0.0.0.0:* users:(("sing-box",pid=12,fd=6))
+            """tcp LISTEN 0 4096 *:35101 *:* users:(("sing-box",pid=12,fd=5))
+udp UNCONN 0 0 0.0.0.0:35101 0.0.0.0:* users:(("sing-box",pid=12,fd=6))
 tcp LISTEN 0 128 [::]:2222 [::]:* users:(("sshd",pid=9,fd=3))
 udp UNCONN 0 0 *:4444 *:* users:(("other",pid=15,fd=3))
 tcp LISTEN 0 64 *:5555 *:* users:(("sing-box",pid=99,fd=6))""",
             {},
         )
-        self.assertEqual(active, {51231})
+        self.assertEqual(active, {35101})
         self.assertEqual(blocked, {22, 8090, 2222, 4444, 5555})
 
     @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "Linux only")
@@ -74,18 +74,18 @@ tcp LISTEN 0 64 *:5555 *:* users:(("sing-box",pid=99,fd=6))""",
                     )
                 )
 
-            save("live.json", 51231)
+            save("live.json", 35101)
             save("new.json", 59999)
-            sock = 'tcp LISTEN 0 32 *:51231 *:* users:(("sing-box",pid=1,fd=2))'
+            sock = 'tcp LISTEN 0 32 *:35101 *:* users:(("sing-box",pid=1,fd=2))'
             fw["run"] = Mock(side_effect=["Status: active\n", sock, "ok"])
             fw["main"]()
             fw["run"].assert_called_with(
-                "/usr/sbin/ufw", "allow", "51231", "comment", fw["TAG"]
+                "/usr/sbin/ufw", "allow", "35101", "comment", fw["TAG"]
             )
             (folder / "paused").touch()
             fw["run"] = Mock(side_effect=["Status: active\n" + owned, sock, "ok"])
             fw["main"]()
-            fw["run"].assert_called_with("/usr/sbin/ufw", "delete", "allow", "51231")
+            fw["run"].assert_called_with("/usr/sbin/ufw", "delete", "allow", "35101")
             (folder / "paused").unlink()
             fw["run"] = Mock(return_value="Status: inactive")
             fw["main"]()

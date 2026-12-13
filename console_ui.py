@@ -1,8 +1,9 @@
-"""Panel-only preferences and compiled, explicitly published domain lists."""
+"""Panel-only preferences and compiled, explicitly published rule sets."""
 
 import base64
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
+from ipaddress import ip_network
 
 from flask import Response, abort, redirect, request, session
 
@@ -18,10 +20,27 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
-def domains(text):
+def parse_items(text):
     result = {}
     for raw in re.split(r"[\s,，]+", text.strip()):
         if not raw:
+            continue
+        if ":" in raw or "/" in raw or re.fullmatch(r"[0-9.]+", raw):
+            try:
+                _, slash, prefix = raw.partition("/")
+                if "%" in raw or (slash and not re.fullmatch(r"[0-9]{1,3}", prefix)):
+                    raise ValueError
+                network = ip_network(raw, strict=True)
+            except ValueError:
+                raise ValueError(
+                    "IP 或 CIDR 格式错误，请检查网络起始地址和前缀：" + raw[:80]
+                ) from None
+            key = (
+                str(network.network_address)
+                if network.prefixlen == network.max_prefixlen
+                else str(network)
+            )
+            result[key] = None
             continue
         try:
             host = raw.removesuffix(".").encode("idna").decode().lower()
@@ -36,15 +55,38 @@ def domains(text):
             raise ValueError("请填写域名，不含协议、端口、通配符或路径：" + raw[:80])
         result[host] = None
     if not 1 <= len(result) <= 500:
-        raise ValueError("每组需填写 1–500 个域名")
+        raise ValueError("每组需填写 1–500 条规则")
     return list(result)
 
 
+def rule_source(items):
+    suffixes, networks = [], []
+    for item in items:
+        try:
+            network = ip_network(item)
+        except ValueError:
+            suffixes.append(item)
+        else:
+            networks.append(str(network))
+    rules = []
+    if suffixes:
+        rules.append({"domain_suffix": suffixes})
+    if networks:
+        rules.append({"ip_cidr": networks})
+    return {"version": 1, "rules": rules}
+
+
 def compile_srs(items):
-    with tempfile.TemporaryDirectory() as d:
+    # Keep compilation intermediates off the persistent data mount.
+    ram = (
+        "/dev/shm"
+        if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK)
+        else None
+    )
+    with tempfile.TemporaryDirectory(dir=ram, prefix="sg-srs-") as d:
         src = Path(d) / "source.json"
         out = Path(d) / "rules.srs"
-        src.write_text(json.dumps({"version": 1, "rules": [{"domain_suffix": items}]}))
+        src.write_text(json.dumps(rule_source(items)))
         try:
             subprocess.run(
                 ["sing-box", "rule-set", "compile", "--output", str(out), str(src)],
@@ -65,6 +107,11 @@ class Console:
     def __init__(self, root):
         self.path = root / "preferences.json"
         self.folder = root / "rulesets"
+        # Interrupted atomic replacements may leave staging files, never versions.
+        if self.folder.is_dir() and not self.folder.is_symlink():
+            for tmp in self.folder.glob("*.tmp"):
+                if NAME.fullmatch(tmp.stem) and tmp.is_file() and not tmp.is_symlink():
+                    tmp.unlink(missing_ok=True)
         self.options = DEFAULTS.copy()
         if self.path.exists():
             self.options.update(json.loads(self.path.read_text()))
@@ -183,12 +230,13 @@ class Console:
                 if f.get("delete") == "1":
                     if not current:
                         abort(404)
+                    path.with_suffix(".tmp").unlink(missing_ok=True)
                     path.unlink()
                     return dict(saved=True)
                 if not current and len(list(self.folder.glob("*.json"))) >= 100:
                     return dict(error="最多 100 个规则集"), 400
                 try:
-                    items = domains(f.get("domains", ""))
+                    items = parse_items(f.get("domains", ""))
                     data = compile_srs(items)
                 except ValueError as exc:
                     return dict(error=str(exc)), 400

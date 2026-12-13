@@ -169,11 +169,16 @@ def check():
     assert json.loads(
         request(
             "/api/rulesets",
-            dict(csrf=key, slug="emby", domains="okemby.org\nfeimu.tv", public="on"),
+            dict(
+                csrf=key,
+                slug="sample",
+                domains="example.org\n192.0.2.8\n198.51.100.0/24\n2001:db8::/48",
+                public="on",
+            ),
         )[1]
     )["saved"]
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
-        base + "/share/emby.srs", timeout=5
+        base + "/share/sample.srs", timeout=5
     ) as download:
         first = download.read()
         assert first.startswith(b"SRS")
@@ -185,19 +190,23 @@ def check():
         result = request(
             "/api/rulesets",
             dict(
-                csrf=key, slug="emby", domains="feimu.tv", revision=rev, public=public
+                csrf=key,
+                slug="sample",
+                domains="example.net",
+                revision=rev,
+                public=public,
             ),
         )
         assert json.loads(result[1])["saved"]
 
     anonymous = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     update_share("on")
-    with anonymous.open(base + "/share/emby.srs", timeout=5) as download:
+    with anonymous.open(base + "/share/sample.srs", timeout=5) as download:
         second = download.read()
         assert second.startswith(b"SRS") and second != first
     update_share("off")
     try:
-        anonymous.open(base + "/share/emby.srs", timeout=5)
+        anonymous.open(base + "/share/sample.srs", timeout=5)
     except urllib.error.HTTPError as exc:
         assert exc.code == 404
     else:

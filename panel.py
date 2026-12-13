@@ -35,7 +35,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="1.0.0-rc.2",
+    APP_VERSION="1.0.0-rc.3",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -170,8 +170,11 @@ def save(path, data):
         _snapshot.cache_clear()
         return
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data), encoding="utf8")
-    tmp.replace(path)
+    try:
+        tmp.write_text(json.dumps(data), encoding="utf8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
     if path == store:
         _snapshot.cache_clear()
 
@@ -702,6 +705,20 @@ def change(nodes, f):
         for n in nodes.values()
     ):
         raise ValueError("该服务器的端口已被其他节点使用")
+    if not previous:
+        # Preserve existing drag positions and the old order of unranked rows.
+        siblings = [n for n in nodes.values() if n.get("agent") == agent]
+        next_rank = (
+            max(
+                (n.get("rank", -1) for n in nodes.values() if n["role"] != "agent"),
+                default=-1,
+            )
+            + 1
+        )
+        for sibling in reversed(siblings):
+            if "rank" not in sibling:
+                sibling["rank"] = next_rank
+                next_rank += 1
     nodes[id] = dict(
         previous or {},
         note=note,
@@ -716,6 +733,8 @@ def change(nodes, f):
         outbound=o,
         dual=f["role"] == "exit" and f.get("dual") == "on",
     )
+    if not previous:
+        nodes[id]["rank"] = next_rank
 
 
 def server_states(nodes):
