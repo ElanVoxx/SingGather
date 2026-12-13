@@ -673,6 +673,10 @@ class Cases(unittest.TestCase):
         panel.change(nodes, dict(op="local"))
         panel.change(nodes, dict(op="rename", id="local", name="Primary"))
         self.assertEqual(nodes["local"]["name"], "Primary")
+        with patch.dict("os.environ", PORT="18090"), self.assertRaisesRegex(
+            ValueError, "管理面板"
+        ):
+            panel.change(nodes, line(agent="local", port=18090))
         panel.change(
             nodes, line(agent="local", role="exit", kind="shadowsocks", dual="on")
         )

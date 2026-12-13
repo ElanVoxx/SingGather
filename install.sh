@@ -172,6 +172,206 @@ finish_migration(){
 
 # The native Agent runs sing-box as an unprivileged child. No Docker socket,
 # package installation, remote update endpoint, or root service commands.
+# Host only. Never mount the Docker socket or grant the Agent NET_ADMIN.
+setup_ufw(){
+  local unit=/etc/systemd/system/sg-ufw helper=/usr/local/lib/sg-ufw scope=$1
+  if [[ ${SG_UFW:-auto} == off ]]; then remove_ufw "$scope"; return 0; fi
+  if [[ ! -x /usr/sbin/ufw || ! -x /usr/bin/python3 || ! -d /run/systemd/system ]] || ! command -v ss >/dev/null; then
+    echo '未检测到 UFW、python3、ss 或 systemd，跳过端口联动。'; return 0
+  fi
+  if [[ ! -f /etc/sg-ufw/$scope ]] && ! LC_ALL=C /usr/sbin/ufw status | grep -x 'Status: active' >/dev/null; then
+    echo 'UFW 未启用，跳过端口联动。'; return 0
+  fi
+  [[ -d /usr/local/lib ]] || install -d -m755 /usr/local/lib
+  install -d -m700 /etc/sg-ufw
+  cat > "$helper.new" <<'PYUFW'
+#!/usr/bin/python3 -I
+import json, os, re, stat, subprocess
+from pathlib import Path
+
+ROOT = Path("/etc/sg-ufw")
+SOURCES = {
+    "panel": Path("/opt/singboxgather/panel/local"),
+    "agent": Path("/var/lib/sg-agent"),
+}
+TAG = "SingboxGather-auto"
+
+
+def run(*args):
+    return subprocess.check_output(
+        args,
+        text=True,
+        timeout=20,
+        env={"LC_ALL": "C", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin"},
+    )
+
+
+def read_ports(folder):
+    if not folder.exists() or (folder / "paused").exists():
+        return set()
+    if folder.resolve() != folder:
+        raise ValueError("unexpected symlink")
+    try:
+        fd = os.open(folder / "live.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return set()
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file")
+        raw = f.read(4194305)
+        if len(raw) > 4194304:
+            raise ValueError("config too large")
+        ins = json.loads(raw)["inbounds"]
+    if not isinstance(ins, list):
+        raise ValueError("invalid inbounds")
+    ports = set()
+    for row in ins:
+        port = row["listen_port"]
+        if (
+            type(port) is not int
+            or not 1 <= port <= 65535
+            or row["type"] not in ("vless", "shadowsocks")
+        ):
+            raise ValueError("invalid listener")
+        ports.add(port)
+    return ports
+
+
+def listeners(text):
+    active, blocked = set(), {22, 8090}
+    for line in text.splitlines():
+        fields = line.split(None, 6)
+        if len(fields) < 6:
+            continue
+        port = fields[4].rsplit(":", 1)[-1]
+        if not port.isdecimal():
+            continue
+        names = set(re.findall(r'\("([^"]+)"', fields[6] if len(fields) > 6 else ""))
+        if names == {"sing-box"}:
+            if fields[0] == "tcp":
+                active.add(int(port))
+        else:
+            blocked.add(int(port))
+    return active, blocked
+
+
+def plan(status, wanted, active, blocked):
+    owned, manual, foreign = set(), set(), set()
+    for line in status.splitlines():
+        rule, _, comment = line.partition("#")
+        rule = rule.strip()
+        if not re.match(r"^\d", rule):
+            continue
+        port = int(re.match(r"\d+", rule)[0])
+        if comment.strip() == TAG and re.fullmatch(
+            r"\d+(?: \(v6\))?\s+ALLOW(?: IN)?\s+Anywhere(?: \(v6\))?\s*", rule
+        ):
+            owned.add(port)
+        else:
+            for start, end in re.findall(
+                r"(\d+)(?::(\d+))?", rule.split()[0].split("/")[0]
+            ):
+                manual.update(
+                    p for p in wanted | owned if int(start) <= p <= int(end or start)
+                )
+            manual.add(port)
+            if re.fullmatch(r"\d+(?: \(v6\))?\s+ALLOW(?: IN)?\s+Anywhere(?: \(v6\))?", rule):
+                foreign.add(port)
+    needed = (wanted & active) - blocked
+    return (
+        sorted(needed - owned - manual),
+        sorted(owned - needed - foreign),
+        sorted(wanted & (blocked | manual)),
+    )
+
+
+def main():
+    status = run("/usr/sbin/ufw", "status")
+    if status.startswith("Status: inactive"):
+        if not any((ROOT / s).exists() for s in SOURCES):
+            raise RuntimeError(
+                "UFW inactive: check remaining SingboxGather-auto rules before enabling"
+            )
+        return
+    if not status.startswith("Status: active"):
+        raise ValueError("unexpected UFW status")
+    wanted = set()
+    for scope, folder in SOURCES.items():
+        if (ROOT / scope).is_file():
+            wanted.update(read_ports(folder))
+    if not wanted and TAG not in status:
+        return
+    active, blocked = listeners(run("ss", "-H", "-lntup"))
+    # Do not close the previous rule during a short core restart or rollback.
+    missing = wanted - active - blocked
+    for p in (ROOT / "panel", ROOT / "agent"):
+        if p.exists():
+            blocked.update(int(x) for x in p.read_text().split() if x.isdecimal())
+    add, remove, skip = plan(status, wanted, active, blocked)
+    remove = [p for p in remove if p not in missing]
+    notice = ROOT / "skipped"
+    if not notice.exists() or notice.read_text() != str(skip):
+        if skip:
+            print("Protected or manually managed ports:", skip)
+        notice.write_text(str(skip))
+    # Remove stale access even if a different new rule fails.
+    for port in remove:
+        print("UFW delete", port, run("/usr/sbin/ufw", "delete", "allow", str(port)))
+    for port in add:
+        print(
+            "UFW allow", port, run("/usr/sbin/ufw", "allow", str(port), "comment", TAG)
+        )
+
+
+if __name__ == "__main__":
+    main()
+PYUFW
+  chmod 755 "$helper.new"
+  mv -f "$helper.new" "$helper"
+  cat > "$unit.service" <<'SGSERVICE'
+[Unit]
+Description=SingboxGather local UFW reconciliation
+After=ufw.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/sg-ufw
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+TimeoutStartSec=120
+SGSERVICE
+  cat > "$unit.timer" <<'SGTIMER'
+[Unit]
+Description=Sync SingboxGather listener rules
+[Timer]
+OnActiveSec=2s
+OnUnitInactiveSec=20s
+AccuracySec=2s
+[Install]
+WantedBy=timers.target
+SGTIMER
+  chmod 644 "$unit.service" "$unit.timer"
+  if [[ $scope == panel ]]; then
+    sed -n 's/^PORT=\([0-9]*\)$/\1/p' /opt/singboxgather/panel/settings > /etc/sg-ufw/panel
+  else
+    touch /etc/sg-ufw/agent
+  fi
+  systemctl daemon-reload
+  systemctl enable --now sg-ufw.timer
+  echo 'UFW 端口联动已配置，查看日志：journalctl -u sg-ufw.service -n 20'
+}
+remove_ufw(){
+  [[ -f /etc/sg-ufw/$1 ]] || return 0
+  rm -f -- "/etc/sg-ufw/$1"
+  systemctl restart sg-ufw.service || { echo 'UFW 清理未完成，保留定时重试'; return 0; }
+  if [[ ! -f /etc/sg-ufw/panel && ! -f /etc/sg-ufw/agent ]]; then
+    systemctl disable --now sg-ufw.timer
+    rm -f -- /etc/sg-ufw/skipped /usr/local/lib/sg-ufw /etc/systemd/system/sg-ufw.{service,timer}
+    systemctl daemon-reload
+  fi
+}
+
 native_agent(){
   local home=/opt/singboxgather/native service=sg-agent.service unitfile=/etc/systemd/system/sg-agent.service
   local legacy=/opt/singboxgather/agent arch stage mode=$op
@@ -357,6 +557,7 @@ if [[ $role == 2 ]]; then
     *) echo '请选择安装、更新或卸载'; exit 1;;
   esac
   native_agent
+  if [[ $op == 3 ]]; then remove_ufw agent; else setup_ufw agent; fi
   exit 0
 fi
 
@@ -485,6 +686,8 @@ case $op in
     docker restart "$name";;
   *) exit 1;;
 esac
+if [[ $op == 3 ]]; then remove_ufw panel; fi
 if [[ -n ${generated:-} ]]; then printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"; fi
+if [[ $op == 1 || $op == 2 ]]; then setup_ufw panel; fi
 echo '完成'
 

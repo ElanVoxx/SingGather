@@ -143,7 +143,7 @@ def test_native(token, key):
         assert current_listeners()[0]["listen"] == "0.0.0.0"
         for cmd, state in [("pause", "paused"), ("resume", "running")]:
             request("/?page=servers", dict(csrf=key, op="control", cmd=cmd, id=remote))
-            wait_for(lambda: status()[remote]["state"] == state)
+            wait_for(lambda expected=state: status()[remote]["state"] == expected)
         proc.terminate()
         proc.wait(timeout=10)
         assert Path("/tmp/native/live.json").exists()

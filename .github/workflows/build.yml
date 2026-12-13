@@ -14,6 +14,12 @@ jobs:
       - name: Test control plane and build static Linux agents
         run: |
           go test ./...
+          go vet ./...
+          node --check static/app.js
+          python3 ci/test_ufw.py
+          sed -n "/<<'SGSERVICE'/,/^SGSERVICE$/p" install.sh | sed '1d;$d;s|^ExecStart=.*|ExecStart=/bin/true|' > /tmp/sg-ufw.service
+          sed -n "/<<'SGTIMER'/,/^SGTIMER$/p" install.sh | sed '1d;$d' > /tmp/sg-ufw.timer
+          systemd-analyze verify /tmp/sg-ufw.service /tmp/sg-ufw.timer
           sed -n '/^# SingboxGather native$/,/^UNIT$/p' install.sh | sed '$d' | sed 's|^ExecStart=.*|ExecStart=/bin/true|' > /tmp/sg-agent.service
           systemd-analyze verify /tmp/sg-agent.service
           mkdir -p dist
@@ -47,6 +53,9 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          DOCKER_CONFIG=$(mktemp -d)
+          export DOCKER_CONFIG
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           image=ghcr.io/${GITHUB_REPOSITORY,,}
           for tag in "$GITHUB_SHA" latest; do

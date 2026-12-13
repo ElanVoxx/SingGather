@@ -34,7 +34,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="0.1.0-beta.9",
+    APP_VERSION="1.0.0-rc.1",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -675,6 +675,8 @@ def change(nodes, f):
             for n in nodes.values()
         ):
             raise ValueError("请先解除此落地的出口绑定再切换地址族")
+    if agent == "local" and i["listen_port"] == int(os.getenv("PORT", "8090")):
+        raise ValueError("该端口用于管理面板，请更换节点监听端口")
     if any(
         n is not previous
         and n.get("agent") == agent

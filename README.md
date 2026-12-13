@@ -18,11 +18,13 @@ curl -fsSL https://raw.githubusercontent.com/ElanVoxx/SingboxGather/main/install
    }
    ```
 
-3. 远程 VPS：在面板的「服务器 → 添加服务器」复制一次性命令，登录目标机执行。需要 systemd、Bash、curl、CA 证书、tar 和 sha256sum，支持 Linux amd64 / arm64。**远程不安装 Docker、Go 或 Python**。如果检测到旧 sing-box，请先备份。仅在输入 `MIGRATE` 后才接管标准安装，不导入原服务的线路。
+3. 远程 VPS：在面板的「服务器 → 添加服务器」复制一次性命令，登录目标机执行。需要 systemd、Bash、curl、CA 证书、tar 和 sha256sum，支持 Linux amd64 / arm64。**原生 Agent 本身不安装 Docker、Go 或 Python**。如果检测到旧 sing-box，请先备份。仅在输入 `MIGRATE` 后才接管标准安装，不导入原服务的线路。
 4. 更新旧版：先备份，在管理服务器运行上面的新版脚本，选择 **1 → 2**。程序首次连接空的 PostgreSQL 时导入旧 `nodes.json`。Caddy 若只放行部分路径，请允许 `/install`、`/agent/ws`（WebSocket）和 `/sync`（旧版）；全站反代不必改。
 5. 已安装 Docker Agent 的 VPS：下载相同的新版脚本并选择 **2 → 2**，确认迁移。旧容器保留为停止状态，不会移除 Docker。新原生 Agent 后续更新选 **2 → 2**。Agent 菜单仅保留安装、更新、卸载。更新不更换 sing-box。内置 Agent 随面板升级。
 
 ## 功能介绍
+
+- **UFW 端口联动**：面板本机和远程 VPS 分别执行安装或更新。仅在宿主机已启用 UFW，且具备 systemd、`ss` 和系统 Python 3 时启用。约每 20 秒检查已应用且正在监听的入站端口，按端口同时允许 TCP/UDP；双栈需 UFW 已开启 IPv6。暂停、改端口、删除、卸载后回收专属规则。不接管已有手工规则，不处理云安全组。日志：`journalctl -u sg-ufw.service -n 20`。如需关闭，在宿主机用 `SG_UFW=off bash /root/sg.sh` 执行对应更新。
 
 - **架构**：管理端 Docker 运行 Go 控制入口、Python 配置与页面服务及独立 PostgreSQL。远程为 Go 原生 Agent，通过 WSS 主动连接，不开放管理端口。用 `systemctl status sg-agent` 查看运行状态，`journalctl -u sg-agent -n 50` 查看日志。
 - **概览**：查看服务器在线情况、节点数量、本机 CPU、内存、磁盘占用和网络速率。
