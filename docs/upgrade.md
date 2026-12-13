@@ -23,3 +23,9 @@
 UFW 联动由宿主机执行，未启用 UFW 或检测到其他受支持的防火墙管理器时跳过。自定义环境可在执行脚本时指定 `SG_UFW=off`。通过 `journalctl -u sg-ufw.service -n 20` 检查规则同步。
 
 源码构建：`pnpm --dir web install --frozen-lockfile`、`pnpm --dir web build`、`go test ./...`、`go build ./cmd/singgather`。面板与 Agent 运行时都不需要 Python 或 Node.js；CI 测试和可选的宿主机 UFW 辅助程序使用 Python。
+
+## 开机启动与日志
+
+远程 VPS 通过 `sg-agent.service` 托管 sing-box，无需再启用独立的 `sing-box.service`。安装及更新会核验开机自启。可在目标机执行 `systemctl is-enabled sg-agent.service` 和 `systemctl is-active sg-agent.service`，通常分别显示 `enabled` 与 `active`。核心是否运行以面板或 `journalctl -u sg-agent -n 30` 为准。已有有效配置时，面板暂时不可达也可恢复；手动暂停的核心重启后仍暂停。
+
+面板日志仅在内存中保留所有服务器合计最近 300 条事件，满后逐条淘汰，不按天数或文件大小截断。面板重启或恢复备份后清空。Docker 和 systemd 的运行日志由宿主机另行管理。

@@ -33,11 +33,14 @@ type report struct {
 	Endpoints                  map[string]string
 }
 
+const eventLimit = 300
+
 func (s *server) log(id, name, message, level string) {
-	s.events = append([]M{{"server": id, "name": name, "message": message, "level": level, "at": time.Now().Unix()}}, s.events...)
-	if len(s.events) > 300 {
-		s.events = s.events[:300]
+	if len(s.events) < eventLimit {
+		s.events = append(s.events, nil)
 	}
+	copy(s.events[1:], s.events[:len(s.events)-1])
+	s.events[0] = M{"server": id, "name": name, "message": message, "level": level, "at": time.Now().Unix()}
 }
 func (s *server) enroll(w http.ResponseWriter, r *http.Request) {
 	key := hash(r.PostFormValue("code"))

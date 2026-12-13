@@ -63,10 +63,17 @@ func TestRealCore(t *testing.T) {
 	if !e.step(msg) || e.proc != nil || !e.paused {
 		t.Fatal("pause failed")
 	}
+	// Simulate a fresh Agent process without a working control connection.
+	e = engine{binary: bin, gen: -1}
+	e.restore()
+	if !e.paused || e.proc != nil {
+		t.Fatal("manual pause must survive reboot")
+	}
 	if !e.step(envelope(sample)) || e.proc == nil {
 		t.Fatal("resume failed")
 	}
 	e.stop()
+	e = engine{binary: bin, gen: -1}
 	e.restore()
 	if e.proc == nil || e.rev == "" {
 		t.Fatal("restore failed")

@@ -165,6 +165,7 @@ func (s *server) status(full bool) M {
 		out["prefs"] = s.Prefs
 		out["rules"] = rules
 		out["events"] = s.events
+		out["eventLimit"] = eventLimit
 	}
 	return out
 }
@@ -200,7 +201,7 @@ func (s *server) mutate(f url.Values) (M, error) {
 	if id != "" {
 		code := randomKey()
 		s.tickets[id] = ticket{hash(code), time.Now().Add(10 * time.Minute)}
-		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.4/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, next.Nodes.get(id).Panel, code)
+		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.5/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, next.Nodes.get(id).Panel, code)
 	}
 	return out, nil
 }
@@ -300,7 +301,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.cookie(w, key)
-			jsonOut(w, M{"saved": true})
+			jsonOut(w, M{"saved": true, "prefs": s.Prefs})
 			return
 		case path == "/api/order":
 			f.Set("op", "order")
@@ -324,7 +325,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/panel" || path == "/api/status":
 		jsonOut(w, s.status(path == "/api/panel"))
 	case path == "/api/logs":
-		jsonOut(w, M{"events": s.events})
+		jsonOut(w, M{"events": s.events, "eventLimit": eventLimit})
 	case strings.HasPrefix(path, "/api/config/"):
 		id := strings.TrimPrefix(path, "/api/config/")
 		a := s.Nodes.get(id)

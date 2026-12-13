@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -370,5 +371,18 @@ func TestConfigCopies(t *testing.T) {
 	f.Del("csrf")
 	if call(f).Code != 403 {
 		t.Fatal("csrf")
+	}
+}
+
+func TestLogRetention(t *testing.T) {
+	s := testServer(t)
+	for i := 0; i < eventLimit+2; i++ {
+		s.log(strconv.Itoa(i%2), "demo", strconv.Itoa(i), "info")
+	}
+	if len(s.events) != eventLimit || s.events[0]["message"] != strconv.Itoa(eventLimit+1) || s.events[eventLimit-1]["message"] != "2" {
+		t.Fatal("incorrect retention")
+	}
+	if len(newServer(s.db, s.State, s.port).events) != 0 {
+		t.Fatal("events should not persist")
 	}
 }

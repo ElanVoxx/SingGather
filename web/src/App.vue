@@ -49,6 +49,7 @@ const panel = ref<Dict>({
     addresses: {},
     seen: {},
     events: [],
+    eventLimit: 300,
     rules: [],
     prefs: {},
   }),
@@ -143,6 +144,7 @@ function plot(series: number[][], col: number, scale?: number) {
 }
 const netMax = computed(() => Math.max(1, ...(hw.value.history || []).flat()));
 function decodePage() {
+  settingsResult.value = undefined;
   const u = new URL(location.href);
   const key = u.searchParams.get("page") || "overview";
   page.value = Object.hasOwn(pages, key) ? key : "overview";
@@ -344,6 +346,28 @@ async function copy(value: string) {
 function show(heading: string, value: string) {
   text.value = value;
   open("text", heading);
+}
+const settingsResult = ref<{ ok: boolean; message: string }>();
+async function saveSettings() {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = "";
+  settingsResult.value = undefined;
+  try {
+    const result = await api("preferences", prefs.value);
+    if (!result.saved || !result.prefs) throw Error("未收到保存确认");
+    panel.value.prefs = result.prefs;
+    prefs.value = { ...result.prefs };
+    settingsResult.value = { ok: true, message: "设置已保存" };
+  } catch (e: any) {
+    const message =
+      "保存失败：" +
+      (e instanceof TypeError ? "无法连接面板，请检查网络后重试" : e.message);
+    if (session.value.admin) settingsResult.value = { ok: false, message };
+    else error.value = message;
+  } finally {
+    busy.value = false;
+  }
 }
 async function send(data: Dict, path = "change") {
   if (busy.value) return;
@@ -564,7 +588,7 @@ function sortRows(ids: string[]) {
         >{{ label }}</a
       >
       <form @submit.prevent="logout">
-        <button>退出登录</button><small>v1.0.4</small>
+        <button>退出登录</button><small>v1.0.5</small>
       </form>
     </aside>
     <main>
@@ -906,6 +930,17 @@ function sortRows(ids: string[]) {
       >
       <template v-if="page === 'logs'"
         ><section class="pad">
+          <div class="row">
+            <h2>面板日志</h2>
+            <small>{{ panel.events.length }} / {{ panel.eventLimit }} 条</small>
+          </div>
+          <small
+            >所有服务器合计仅在内存保留最近
+            {{
+              panel.eventLimit
+            }}
+            条，超出后自动移除最早的记录，不按天清理。面板重启或恢复备份后清空。</small
+          >
           <div class="logTools">
             <select v-model="logHost">
               <option value="">全部服务器</option>
@@ -967,31 +1002,49 @@ function sortRows(ids: string[]) {
         <p class="empty" v-if="!panel.rules.length">还没有规则集</p>
       </section>
       <section v-if="page === 'settings'" class="pad preferences">
-        <form @submit.prevent="send(prefs, 'preferences')">
-          <h2>登录与安全</h2>
-          <label
-            >登录有效期<select v-model="prefs.hours">
-              <option v-for="v in [1, 4, 8, 24]" :value="v">
-                {{ v }} 小时
+        <form
+          @submit.prevent="saveSettings"
+          @input="settingsResult = undefined"
+          @change="settingsResult = undefined"
+        >
+          <fieldset class="settingsFields" :disabled="busy">
+            <h2>登录与安全</h2>
+            <label
+              >登录有效期<select v-model="prefs.hours">
+                <option v-for="v in [1, 4, 8, 24]" :value="v">
+                  {{ v }} 小时
+                </option>
+              </select></label
+            ><label
+              >每分钟登录尝试上限<select v-model="prefs.attempts">
+                <option v-for="v in [5, 10, 20]" :value="v">{{ v }} 次</option>
+              </select></label
+            ><label class="check"
+              ><input type="checkbox" v-model="prefs.secure" />仅 HTTPS
+              Cookie（请先确认 HTTPS 正常）</label
+            >
+            <h2>Agent 心跳</h2>
+            <select v-model="prefs.idle">
+              <option v-for="v in [5, 15, 30, 45]" :value="v">
+                {{ v }} 秒
               </option>
-            </select></label
-          ><label
-            >每分钟登录尝试上限<select v-model="prefs.attempts">
-              <option v-for="v in [5, 10, 20]" :value="v">{{ v }} 次</option>
-            </select></label
-          ><label class="check"
-            ><input type="checkbox" v-model="prefs.secure" />仅 HTTPS
-            Cookie（请先确认 HTTPS 正常）</label
-          >
-          <h2>Agent 心跳</h2>
-          <select v-model="prefs.idle">
-            <option v-for="v in [5, 15, 30, 45]" :value="v">{{ v }} 秒</option>
-          </select>
-          <h2>公开下载</h2>
-          <label class="check"
-            ><input type="checkbox" v-model="prefs.sharing" />允许下载已公开的
-            SRS</label
-          ><button>保存设置</button>
+            </select>
+            <h2>公开下载</h2>
+            <label class="check"
+              ><input type="checkbox" v-model="prefs.sharing" />允许下载已公开的
+              SRS</label
+            >
+            <div class="settingsSave">
+              <button :disabled="busy">
+                {{ busy ? "保存中…" : "保存设置" }}</button
+              ><span
+                v-if="settingsResult"
+                :role="settingsResult.ok ? 'status' : 'alert'"
+                :class="settingsResult.ok ? 'saved' : 'notSaved'"
+                >{{ settingsResult.message }}</span
+              >
+            </div>
+          </fieldset>
         </form>
       </section>
       <BackupPanel v-if="page === 'settings'" :csrf="session.csrf" />

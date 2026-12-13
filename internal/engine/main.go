@@ -199,7 +199,7 @@ func (e *engine) report() url.Values {
 	} else if e.failure != "" {
 		state = "failed"
 	}
-	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}, "probe": {"1"}, "adaptive": {"1"}, "push": {"1"}, "agent_version": {"1.0.4"}}
+	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}, "probe": {"1"}, "adaptive": {"1"}, "push": {"1"}, "agent_version": {"1.0.5"}}
 	if state == "running" && e.failure == "" {
 		e.probes.dir = e.dir
 		e.probes.report(f, e.rev)
@@ -285,6 +285,8 @@ func RunRemote() {
 	os.Remove(ready)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	// Retry a previously applied local configuration even when the panel is offline.
+	retryAt := time.Now().Add(30 * time.Second)
 	var c *stream
 	defer func() {
 		if c != nil {
@@ -292,6 +294,10 @@ func RunRemote() {
 		}
 	}()
 	for ctx.Err() == nil {
+		if e.proc == nil && !e.paused && e.failure != "" && !time.Now().Before(retryAt) {
+			e.restore()
+			retryAt = time.Now().Add(30 * time.Second)
+		}
 		wait := 10 * time.Second
 		if c == nil {
 			dial := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
@@ -340,6 +346,7 @@ func RunRemote() {
 			e.failure = "crash"
 			e.failedRev = ""
 			if e.start(e.path(live)) != "" {
+				retryAt = time.Now().Add(30 * time.Second)
 				e.rev = ""
 				log.Print("core restart failed")
 			}

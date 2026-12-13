@@ -185,3 +185,7 @@ aside form small{display:block;margin-top:3px}
 .copyConfirm small{color:#845407}.copyConfirm input{margin:6px 0;min-width:0}.copyConfirm button{white-space:nowrap}
 #configJSON{margin:12px 0 0;tab-size:2;min-height:180px}
 @media(max-width:540px){#configBox{padding:14px}.cfgGroup button{padding:7px 10px}#configJSON{font-size:12px;padding:10px}}
+.settingsFields{border:0;min-width:0;padding:0;margin:0}
+.settingsSave{display:flex;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap}
+.settingsSave span{font-size:13px;word-break:break-word;flex:1;min-width:140px}
+.settingsSave .saved{color:#087e60}.settingsSave .notSaved{color:#ba302e}
