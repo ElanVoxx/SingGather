@@ -160,8 +160,6 @@ section { overflow: hidden; margin: 16px 0; }
 
 .coreOps .strategyBtn { color:#265bc3; border:0; padding:4px 0 0; background:transparent; }
 .coreOps [data-legacy] { color:#a3650b; font:12px system-ui; }
-.latency{display:flex;align-items:center;gap:6px;font-size:12px;color:#64748b;font-variant-numeric:tabular-nums;margin-top:3px;white-space:nowrap}
-.latency canvas{width:96px;height:20px}
 .preferences{max-width:760px}.preferences h2{margin:18px 0 12px}.preferences p{margin-top:20px}.preferences small,#ruleURL{display:block;overflow-wrap:anywhere;line-height:1.6}
 #rulePreview{display:flex;gap:6px;flex-wrap:wrap;max-height:108px;overflow:auto;margin-bottom:14px}#rulePreview button{font-size:12px;overflow-wrap:anywhere;padding:4px 8px}#ruleBox{width:min(530px,95vw)}
 aside form,aside form button{text-align:center}

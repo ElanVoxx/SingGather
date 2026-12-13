@@ -62,14 +62,16 @@ if [[ ${1:-} == --verify-core ]]; then
   exit 0
 fi
 [[ $EUID == 0 ]] || { echo '请使用 root'; exit 1; }
-if [[ ${1:-} == --enroll ]]; then
+if [[ ${1:-} == --backup || ${1:-} == --restore ]]; then
+  role=1; op=${1#--}
+elif [[ ${1:-} == --enroll ]]; then
   role=2
   op=1
   panel=${2:-}
   ticket=${3:-}
   [[ $panel =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ && $ticket =~ ^code=[A-Za-z0-9_-]{43}$ ]] || { echo '安装参数无效，请在面板重新生成命令'; exit 1; }
   [[ ! -f $base_dir/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
-  SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.2
+  SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.3
 else
   if [[ ${1:-} != --stdin ]];then exec </dev/tty;fi
   echo 'SingGather · 星聚 | 1 面板   2 Agent'
@@ -84,9 +86,9 @@ name=sg-$service
 dir=$base_dir/$service
 image=singgather:local
 src=$(cd -- "$(dirname -- "$0")" && pwd)
-if [[ ${1:-} != --enroll ]]; then
+if [[ ${1:-} != --enroll && ${1:-} != --backup && ${1:-} != --restore ]]; then
   if [[ $role == 1 ]]; then
-    echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 备份   6 恢复'
+    echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码'
   else
     echo '1 安装 Agent   2 更新 Agent   3 卸载 Agent'
   fi
@@ -94,7 +96,7 @@ if [[ ${1:-} != --enroll ]]; then
   op=${op:-1}
   if [[ $op == 0 ]]; then exec bash "$0"; fi
 fi
-SG_IMAGE=${SG_IMAGE:-ghcr.io/elanvoxx/singgather:v1.0.2}
+SG_IMAGE=${SG_IMAGE:-ghcr.io/elanvoxx/singgather:v1.0.3}
 build(){
   if ! command -v docker >/dev/null; then
     echo '正在安装 Docker；若 dpkg 正忙，将等待最多 300 秒。'
@@ -109,10 +111,10 @@ build(){
     docker tag "${SG_IMAGE#local:}" "$image"
   else
     if ! docker pull "$SG_IMAGE"; then
-      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v1.0.2  ]] || return 1
+      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v1.0.3  ]] || return 1
       local arch tmpdir
       case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) return 1;; esac
-      local archive=singgather-linux-$arch.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.2
+      local archive=singgather-linux-$arch.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.3
       tmpdir=$(mktemp -d)
       echo '镜像仓库不可用，改用相同版本的 GitHub Release 离线镜像。'
       (cd "$tmpdir" && curl -fLsS --retry 3 "$source/SHA256SUMS" -o SHA256SUMS &&
@@ -528,7 +530,7 @@ wait_native(){
   return 1
 }
 fetch_native_agent(){
-  local base=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.2 file=sg-agent-linux-$arch
+  local base=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.3 file=sg-agent-linux-$arch
   curl -fsSL --retry 3 "$base/$file" -o "$stage/sg-agent"
   curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$stage/checksums"
   local sum
@@ -694,10 +696,10 @@ case $op in
     password
     [[ -z $generated ]] || printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"
     docker start "$name" >/dev/null;trap - EXIT;;
-  5)
+  backup)
     validate_panel;require_sqlite;current_image
     snapshot;;
-  6)
+  restore)
     validate_panel;require_sqlite;current_image;keep_core
     read -rp '备份目录名称（snapshot-...）：' input
     [[ $input =~ ^snapshot-[[:alnum:]]{8}$ ]] || exit 1
@@ -709,5 +711,5 @@ case $op in
     switch_panel restore "$input";;
   *) exit 1;;
 esac
-if [[ $op == 1 || $op == 2 || $op == 6 ]];then setup_ufw panel;fi
+if [[ $op == 1 || $op == 2 || $op == restore ]];then setup_ufw panel;fi
 echo '完成'

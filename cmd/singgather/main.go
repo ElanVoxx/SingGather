@@ -28,13 +28,14 @@ func (s *server) handler() http.Handler {
 			w.WriteHeader(503)
 			return
 		}
-		w.Header().Set("X-SingGather", "1.0.2")
+		w.Header().Set("X-SingGather", "1.0.3")
 		w.WriteHeader(204)
 	})
 	mux.HandleFunc("GET /agent/ws", s.ws)
 	mux.HandleFunc("POST /install", s.enroll)
 	mux.HandleFunc("POST /sync", s.syncHTTP)
 	mux.HandleFunc("GET /share/{file}", s.share)
+	mux.HandleFunc("POST /api/backup/{action}", s.backupAPI)
 	mux.HandleFunc("GET /api/", s.api)
 	mux.HandleFunc("POST /api/", s.api)
 	mux.Handle("GET /", web.Handler())
@@ -44,7 +45,11 @@ func (s *server) handler() http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
-		r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		limit := int64(65536)
+		if strings.HasPrefix(r.URL.Path, "/api/backup/") {
+			limit += backupLimit
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -83,7 +88,7 @@ func run() error {
 			return e
 		}
 		defer r.Body.Close()
-		if r.StatusCode != 204 || r.Header.Get("X-SingGather") != "1.0.2" {
+		if r.StatusCode != 204 || r.Header.Get("X-SingGather") != "1.0.3" {
 			return errors.New("面板未就绪")
 		}
 		return nil
@@ -182,7 +187,7 @@ func run() error {
 	}
 	srv := http.Server{Addr: "127.0.0.1:" + port, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 65 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
-	log.Printf("SingGather v1.0.2 · %s", srv.Addr)
+	log.Printf("SingGather v1.0.3 · %s", srv.Addr)
 	if e = srv.ListenAndServe(); e != http.ErrServerClosed {
 		return e
 	}

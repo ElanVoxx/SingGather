@@ -12,7 +12,7 @@
 
 ```bash
 apt-get update && apt-get install -y curl ca-certificates
-curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.2/install.sh -o /root/sg.sh && bash /root/sg.sh
+curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.3/install.sh -o /root/sg.sh && bash /root/sg.sh
 ```
 
 选择 **1 面板 → 1 完整安装**。端口和密码都可以直接回车，默认端口为 `8090`，随机生成的密码只显示一次。
@@ -40,7 +40,7 @@ panel.example.com {
 - **节点**：管理 VLESS-REALITY 和 SS2022，按服务器分组、拖动排序，复制 Sub-Store 链接。
 - **中转**：保留直连，另开端口走指定落地。支持导入 SS2022、SOCKS5 出口，显示延迟趋势。
 - **规则集**：混填域名、IP 和 CIDR，自动编译为 `.srs`。新建时默认公开，任何人可通过固定链接下载；私有规则请取消勾选。
-- **面板设置**：调整登录有效期、登录限速、Agent 心跳和公开下载权限。新版 Agent 支持配置变更即时通知，断线重连后自动补发。
+- **面板设置**：加密备份与恢复，调整登录有效期、登录限速、Agent 心跳和公开下载权限。新版 Agent 支持配置变更即时通知，断线重连后自动补发。
 
 > 已启用 UFW 且满足联动条件时，安装脚本会配置节点端口自动放行与回收。若需自行管理防火墙，运行脚本时使用 `SG_UFW=off bash /root/sg.sh`。
 

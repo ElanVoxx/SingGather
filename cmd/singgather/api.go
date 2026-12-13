@@ -24,17 +24,17 @@ type session struct {
 }
 type server struct {
 	State
-	db           *sql.DB
-	mu, compiler sync.Mutex
-	port         int
-	attempts     []time.Time
-	activeUntil  time.Time
-	sessions     map[string]session
-	tickets      map[string]ticket
-	reports      map[string]*report
-	cache        map[string]Desired
-	wake         chan struct{}
-	events       []M
+	db                     *sql.DB
+	mu, compiler, transfer sync.Mutex
+	port                   int
+	attempts               []time.Time
+	activeUntil            time.Time
+	sessions               map[string]session
+	tickets                map[string]ticket
+	reports                map[string]*report
+	cache                  map[string]Desired
+	wake                   chan struct{}
+	events                 []M
 }
 
 func newServer(db *sql.DB, state State, port int) *server {
@@ -200,7 +200,7 @@ func (s *server) mutate(f url.Values) (M, error) {
 	if id != "" {
 		code := randomKey()
 		s.tickets[id] = ticket{hash(code), time.Now().Add(10 * time.Minute)}
-		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.2/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, next.Nodes.get(id).Panel, code)
+		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.3/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, next.Nodes.get(id).Panel, code)
 	}
 	return out, nil
 }

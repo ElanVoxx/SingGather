@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from "vue";
+import BackupPanel from "./BackupPanel.vue";
+import LatencyBlocks from "./LatencyBlocks.vue";
 import DomainInput from "./DomainInput.vue";
 import { vSort } from "./sort";
 type Dict = Record<string, any>;
@@ -562,7 +564,7 @@ function sortRows(ids: string[]) {
         >{{ label }}</a
       >
       <form @submit.prevent="logout">
-        <button>退出登录</button><small>v1.0.2</small>
+        <button>退出登录</button><small>v1.0.3</small>
       </form>
     </aside>
     <main>
@@ -864,22 +866,11 @@ function sortRows(ids: string[]) {
                             ? "本机直出"
                             : "—"
                       }}
-                      <div v-if="n.target" class="latency">
-                        TCP · {{ delay(n)
-                        }}<svg
-                          width="90"
-                          height="20"
-                          viewBox="0 0 100 100"
-                          preserveAspectRatio="none"
-                        >
-                          <polyline
-                            :points="plot(samples(n), 1)"
-                            fill="none"
-                            stroke="#169b85"
-                            vector-effect="non-scaling-stroke"
-                          />
-                        </svg>
-                      </div>
+                      <LatencyBlocks
+                        v-if="n.target"
+                        :samples="samples(n)"
+                        :status="delay(n)"
+                      />
                     </td>
                     <td>
                       <template v-if="n.role === 'relay'"
@@ -1003,6 +994,7 @@ function sortRows(ids: string[]) {
           ><button>保存设置</button>
         </form>
       </section>
+      <BackupPanel v-if="page === 'settings'" :csrf="session.csrf" />
     </main>
     <dialog
       ref="modal"
