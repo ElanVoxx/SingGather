@@ -35,7 +35,7 @@
 
 1. 备份 `/opt/singboxgather/panel` 和每台 VPS 的 `/opt/singboxgather/agent`，记录容器镜像和核心版本。备份含明文密钥，务必限制读取权限，不要提交至 GitHub。
 2. 用本次提交的脚本先更新面板（1 → 2），先测试一台 VPS。旧 Docker Agent 迁移选择 2 → 2；已迁移的原生 Agent 后续更新选 2 → 2。本机内置 Agent 随面板更新。普通升级保留当前 sing-box。不用重新注册已连接的服务器。
-3. 固定测试基线时记录 Actions 的完整提交 SHA，使用同一提交的 `install.sh`，并把 `SG_IMAGE` 设为 `ghcr.io/elanvoxx/singboxgather:<完整提交 SHA>`。`latest` 是滚动标签，不用于复现问题。
+3. 固定测试基线时记录 Actions 的完整提交 SHA，使用同一提交的 `install.sh`，并把 `SG_IMAGE` 设为 `ghcr.io/elanvoxx/singgather:<完整提交 SHA>`。`latest` 是滚动标签，不用于复现问题。
 
 ## 存储和迁移
 

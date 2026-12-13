@@ -114,7 +114,7 @@ build(){
   if [[ -n ${SG_IMAGE:-} ]]; then
     if ! docker pull "$SG_IMAGE"; then
       [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v1.0.0 && $(uname -m) == x86_64 ]] || return 1
-      local tmpdir archive=singgather-linux-amd64.tar.gz source=https://github.com/ElanVoxx/SingboxGather/releases/download/v1.0.0
+      local tmpdir archive=singgather-linux-amd64.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.0
       tmpdir=$(mktemp -d)
       echo '镜像仓库不可用，改用相同版本的 GitHub Release 离线镜像。'
       (cd "$tmpdir" && curl -fLsS --retry 3 "$source/SHA256SUMS" -o SHA256SUMS &&
@@ -564,7 +564,7 @@ wait_native(){
   return 1
 }
 fetch_native_agent(){
-  local base=https://github.com/ElanVoxx/SingboxGather/releases/download/v1.0.0 file=sg-agent-linux-$arch
+  local base=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.0 file=sg-agent-linux-$arch
   curl -fsSL --retry 3 "$base/$file" -o "$stage/sg-agent"
   curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$stage/checksums"
   local sum

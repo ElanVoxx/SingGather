@@ -123,7 +123,7 @@ def enrollment_command(url, code):
     # The panel supplies only a ticket; the operator obtains the installer from the repository.
     return (
         "(set -e; umask 077; f=$(mktemp); trap 'rm -f -- \"$f\"' EXIT; "
-        'curl -fsSL https://github.com/ElanVoxx/SingboxGather/releases/download/v1.0.0/install.sh -o "$f"; '
+        'curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.0/install.sh -o "$f"; '
         'set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; '
         f'"$@" "$f" --enroll {endpoint(url)} code={code})'
     )
