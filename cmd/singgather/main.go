@@ -28,6 +28,7 @@ func (s *server) handler() http.Handler {
 			w.WriteHeader(503)
 			return
 		}
+		w.Header().Set("X-SingGather", "2.0.0")
 		w.WriteHeader(204)
 	})
 	mux.HandleFunc("GET /agent/ws", s.ws)
@@ -67,6 +68,26 @@ func (s *server) local(ctx context.Context, folder string) {
 	}
 }
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "health" {
+		port := os.Getenv("PORT")
+		if port == "" {
+			port = "8090"
+		}
+		p, e := strconv.Atoi(port)
+		if e != nil || p < 1 || p > 65535 {
+			return errors.New("端口无效")
+		}
+		client := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{}}
+		r, e := client.Get(fmt.Sprintf("http://127.0.0.1:%d/healthz", p))
+		if e != nil {
+			return e
+		}
+		defer r.Body.Close()
+		if r.StatusCode != 204 || r.Header.Get("X-SingGather") != "2.0.0" {
+			return errors.New("面板未就绪")
+		}
+		return nil
+	}
 	dir := os.Getenv("SG_DATA")
 	if dir == "" {
 		dir = "data-v2"
@@ -114,6 +135,14 @@ func run() error {
 		return err
 	}
 	if cmd == "verify" {
+		var integrity string
+		if db.QueryRow("PRAGMA integrity_check").Scan(&integrity) != nil || integrity != "ok" {
+			return errors.New("SQLite 一致性校验失败")
+		}
+		if !strings.HasPrefix(state.Password, "scrypt:32768:8:1$") {
+			return errors.New("不支持的旧密码格式")
+		}
+
 		for _, n := range state.Nodes {
 			if n.Role == "agent" {
 				d, e := state.Nodes.config(n, true, true)
@@ -158,7 +187,7 @@ func run() error {
 	}
 	srv := http.Server{Addr: "127.0.0.1:" + port, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 65 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
-	log.Printf("SingGather v2 preview · %s", srv.Addr)
+	log.Printf("SingGather v2.0.0 · %s", srv.Addr)
 	if e = srv.ListenAndServe(); e != http.ErrServerClosed {
 		return e
 	}

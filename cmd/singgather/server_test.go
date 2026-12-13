@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-func preview(t *testing.T) *server {
+func testServer(t *testing.T) *server {
 	t.Helper()
 	db, e := openDB(filepath.Join(t.TempDir(), "data.sqlite"))
 	if e != nil {
@@ -38,7 +38,7 @@ func values(args ...string) url.Values {
 	return v
 }
 func TestCloneAndReload(t *testing.T) {
-	s := preview(t)
+	s := testServer(t)
 	change := func(f url.Values) {
 		t.Helper()
 		if _, e := s.mutate(f); e != nil {
@@ -79,7 +79,7 @@ func TestCloneAndReload(t *testing.T) {
 	}
 }
 func TestAccess(t *testing.T) {
-	s := preview(t)
+	s := testServer(t)
 	h := s.handler()
 	call := func(path string, f url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
 		method := "GET"
@@ -118,7 +118,7 @@ func TestAccess(t *testing.T) {
 	}
 }
 func TestRemoteNotify(t *testing.T) {
-	s := preview(t)
+	s := testServer(t)
 	secret := randomKey()
 	s.Nodes = Nodes{&Node{ID: "a", Hash: hash(secret), Role: "agent", Name: "A"}}
 	ts := httptest.NewServer(s.handler())
@@ -157,7 +157,7 @@ func TestRealLocal(t *testing.T) {
 	if e != nil {
 		t.Skip("requires sing-box")
 	}
-	s := preview(t)
+	s := testServer(t)
 	s.Nodes = Nodes{&Node{ID: "local", Role: "agent", Name: "local"}}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -193,7 +193,7 @@ func TestRealRules(t *testing.T) {
 	if _, e := exec.LookPath("sing-box"); e != nil {
 		t.Skip("requires sing-box")
 	}
-	s := preview(t)
+	s := testServer(t)
 	f := values("slug", "sample", "domains", "example.org\n192.0.2.1\n2001:db8::/48", "public", "on")
 	if e := s.editRule(context.Background(), f); e != nil {
 		t.Fatal(e)

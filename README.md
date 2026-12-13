@@ -1,12 +1,10 @@
 # <img src="docs/brand/icon-192.png" width="40" alt=""> SingGather · 星聚
 
-> 当前分支是 [v2 隔离预览](docs/v2-preview.md)。以下安装命令仍安装 v1 正式版。
-
-原名 SingboxGather。一个面向 Linux VPS 的轻量 sing-box 管理面板。在同一处管理本机和远程服务器，配置直连、中转和落地节点，发布自定义 SRS 规则集。
+面向 Linux VPS 的轻量 sing-box 管理面板。Go 服务端内嵌 Vue 3，使用 SQLite，单容器运行。在同一处管理本机和远程服务器，配置直连、中转和落地节点，发布自定义 SRS 规则集。
 
 ## 安装
 
-推荐 Debian 13。面板使用 Docker，支持 **amd64**；远程 Agent 使用 systemd，支持 **amd64 / arm64**，无需 Docker。
+推荐 Debian 13。面板使用 Docker，支持 **amd64 / arm64**；远程 Agent 使用 systemd，支持 **amd64 / arm64**，无需 Docker。
 
 ### 1. 安装面板
 
@@ -14,7 +12,7 @@
 
 ```bash
 apt-get update && apt-get install -y curl ca-certificates
-curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.0/install.sh -o /root/sg.sh && bash /root/sg.sh
+curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v2.0.0/install.sh -o /root/sg.sh && bash /root/sg.sh
 ```
 
 选择 **1 面板 → 1 完整安装**。端口和密码都可以直接回车，默认端口为 `8090`，随机生成的密码只显示一次。
@@ -34,7 +32,7 @@ panel.example.com {
 - **面板本机**：点击「启用本机」，无需另装 Agent。
 - **远程 VPS**：在「服务器 → 添加服务器」复制一次性安装命令，通过 SSH 登录目标机执行。若已有 sing-box，请先备份；接管不会导入原有线路。
 
-更新时，在对应主机重新下载并运行上面的脚本。面板选 **1 → 2**，远程 Agent 选 **2 → 2**，均保留现有 sing-box 版本。升级前先备份。新装默认使用 `/opt/singgather`，老版本保留原目录。详见[迁移与回滚](docs/upgrade.md)。
+从 v1 升级时，先选 **1 → 6** 备份，再选 **1 → 2** 自动迁移 PostgreSQL。面板与本机节点会短暂重启。面板选 **1 → 2**，远程 Agent 选 **2 → 2**，均保留现有 sing-box 版本。升级前先备份。新装默认使用 `/opt/singgather`，老版本保留原目录。详见[迁移与回滚](docs/upgrade.md)。
 
 ## 功能
 

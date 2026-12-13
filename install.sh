@@ -24,7 +24,7 @@ prepare_core(){
   fi
   docker rm "$cid" >/dev/null
   chmod 755 "$tmp"
-  version=$(docker run --rm -v "$tmp:/usr/local/bin/sing-box:ro" "$image" sing-box version | awk 'NR==1{print $3}')
+  version=$(docker run --rm --entrypoint sing-box -v "$tmp:/usr/local/bin/sing-box:ro" "$image" version | awk 'NR==1{print $3}')
   [[ -z ${1:-} || v$version == "$1" ]] || { echo '核心版本不匹配'; return 1; }
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '未取得官方稳定版本'; return 1; }
   mv -f -- "$tmp" "$dir/sing-box-$version"
@@ -43,17 +43,17 @@ keep_core(){
     tmp=$(mktemp "$dir/.sb.XXXXXX")
     docker cp -L "$name:/usr/local/bin/sing-box" "$tmp"
     chmod 755 "$tmp"
-    current=$(docker run --rm -v "$tmp:/usr/local/bin/sing-box:ro" "$image" sing-box version | awk 'NR==1{print $3}')
+    current=$(docker run --rm --entrypoint sing-box -v "$tmp:/usr/local/bin/sing-box:ro" "$image" version | awk 'NR==1{print $3}')
     [[ $current =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
     mv -f -- "$tmp" "$dir/sing-box-$current"
     core_args=(-v "$dir/sing-box-$current:/usr/local/bin/sing-box:ro")
   fi
-  docker run --rm "${core_args[@]}" "$image" sing-box version
+  docker run --rm --entrypoint sing-box "${core_args[@]}" "$image" version
 }
 
 if [[ ${1:-} == --verify-core ]]; then
   dir=$(mktemp -d)
-  image=sg
+  image=sg-v2
   prepare_core
   name=$(docker create "${core_args[@]}" "$image")
   before=${core_args[1]}
@@ -64,7 +64,7 @@ if [[ ${1:-} == --verify-core ]]; then
   name=$(docker create "$image")
   keep_core
   docker rm "$name" >/dev/null
-  docker run --rm "${core_args[@]}" "$image" python -m unittest test_app.Cases.test_local_apply test_app.Cases.test_routes
+  docker run --rm --entrypoint sing-box "${core_args[@]}" "$image" version
   exit 0
 fi
 [[ $EUID == 0 ]] || { echo '请使用 root'; exit 1; }
@@ -75,9 +75,9 @@ if [[ ${1:-} == --enroll ]]; then
   ticket=${3:-}
   [[ $panel =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ && $ticket =~ ^code=[A-Za-z0-9_-]{43}$ ]] || { echo '安装参数无效，请在面板重新生成命令'; exit 1; }
   [[ ! -f $base_dir/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
-  SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.0
+  SG_IMAGE=ghcr.io/elanvoxx/singgather:v2.0.0
 else
-  exec </dev/tty
+  if [[ ${1:-} != --stdin ]];then exec </dev/tty;fi
   echo 'SingGather · 星聚 | 1 面板   2 Agent'
   read -rp '选择服务 [1，0 退出]: ' role
   role=${role:-1}
@@ -92,7 +92,7 @@ image=singgather:local
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ ${1:-} != --enroll ]]; then
   if [[ $role == 1 ]]; then
-    echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 仅更新 sing-box   6 备份   7 恢复'
+    echo '1 完整安装   2 更新面板 / 迁移 v1   3 完整卸载   4 重置管理密码   5 仅更新 sing-box   6 备份   7 恢复'
   else
     echo '1 安装 Agent   2 更新 Agent   3 卸载 Agent'
   fi
@@ -100,7 +100,7 @@ if [[ ${1:-} != --enroll ]]; then
   op=${op:-1}
   if [[ $op == 0 ]]; then exec bash "$0"; fi
 fi
-if [[ -z ${SG_IMAGE:-} && ! -f $src/Dockerfile ]]; then SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.0; fi
+SG_IMAGE=${SG_IMAGE:-ghcr.io/elanvoxx/singgather:v2.0.0}
 build(){
   if ! command -v docker >/dev/null; then
     echo '正在安装 Docker；若 dpkg 正忙，将等待最多 300 秒。'
@@ -111,22 +111,24 @@ build(){
     }
     systemctl enable --now docker
   fi
-  if [[ -n ${SG_IMAGE:-} ]]; then
+  if [[ $SG_IMAGE == local:* ]]; then
+    docker tag "${SG_IMAGE#local:}" "$image"
+  else
     if ! docker pull "$SG_IMAGE"; then
-      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v1.0.0 && $(uname -m) == x86_64 ]] || return 1
-      local tmpdir archive=singgather-linux-amd64.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.0
+      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v2.0.0  ]] || return 1
+      local arch tmpdir
+      case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) return 1;; esac
+      local archive=singgather-linux-$arch.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v2.0.0
       tmpdir=$(mktemp -d)
       echo '镜像仓库不可用，改用相同版本的 GitHub Release 离线镜像。'
       (cd "$tmpdir" && curl -fLsS --retry 3 "$source/SHA256SUMS" -o SHA256SUMS &&
         curl -fLsS --retry 3 "$source/$archive" -o "$archive" &&
-        sha256sum --check --ignore-missing SHA256SUMS && docker load -i "$archive") || return 1
+        sha256sum --check --ignore-missing SHA256SUMS && docker load -i "$archive" && docker tag "${SG_IMAGE}-$arch" "$SG_IMAGE") || return 1
       rm -f -- "$tmpdir/$archive" "$tmpdir/SHA256SUMS"; rmdir "$tmpdir"
     fi
     docker tag "$SG_IMAGE" "$image"
-  else
-    docker build --pull -t "$image" "$src"
   fi
-  if command -v systemctl >/dev/null && systemctl cat docker.service >/dev/null 2>&1; then
+  if [[ $SG_IMAGE != local:* ]] && command -v systemctl >/dev/null && systemctl cat docker.service >/dev/null 2>&1; then
     systemctl enable docker.service
   fi
 }
@@ -390,7 +392,7 @@ TimeoutStartSec=120
 SGSERVICE
   cat > "$unit.timer" <<'SGTIMER'
 [Unit]
-Description=Sync SingboxGather listener rules
+Description=Sync SingGather listener rules
 [Timer]
 OnActiveSec=2s
 OnUnitInactiveSec=20s
@@ -564,7 +566,7 @@ wait_native(){
   return 1
 }
 fetch_native_agent(){
-  local base=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.0 file=sg-agent-linux-$arch
+  local base=https://github.com/ElanVoxx/SingGather/releases/download/v2.0.0 file=sg-agent-linux-$arch
   curl -fsSL --retry 3 "$base/$file" -o "$stage/sg-agent"
   curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$stage/checksums"
   local sum
@@ -608,194 +610,175 @@ if [[ $role == 2 ]]; then
   exit 0
 fi
 
-# PostgreSQL is reachable only through the private Unix socket mount.
-database(){
-  local db=$base_dir/postgres
-  install -d -m700 "$db"
-  if [[ ! -d $db/socket ]];then install -d -m700 "$db/socket";fi
-  if [[ ! -s $db/env ]];then
-    printf 'POSTGRES_USER=sgcontrol\nPOSTGRES_DB=sgcontrol\nPOSTGRES_PASSWORD=%s\n' "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" > "$db/env"
-  fi
-  if docker inspect sg-postgres >/dev/null 2>&1;then
-    [[ $(docker inspect -f '{{index .Config.Labels "sg.managed"}}' sg-postgres) == postgres ]] || { echo '已有同名非本项目数据库';return 1; }
-    docker start sg-postgres >/dev/null
-  else
-    docker run -d --restart always --name sg-postgres --label sg.managed=postgres --network none \
-      --env-file "$db/env" -v "$db/data:/var/lib/postgresql/data" -v "$db/socket:/var/run/postgresql" postgres:17-alpine
-  fi
-  for ((i=0;i<45;i++)); do
-    if docker exec sg-postgres pg_isready -U sgcontrol -d sgcontrol -q;then return 0;fi
-    sleep 1
-  done
-  echo 'PostgreSQL 未就绪，未切换面板';return 1
+# The application only uses SQLite. PostgreSQL is read once during a v1 upgrade.
+backup_root=/var/backups/singgather
+[[ ! -L $dir && ! -L $backup_root ]] || { echo '拒绝使用符号链接目录'; exit 1; }
+validate_panel(){
+  [[ -f $dir/settings && ! -L $dir/settings ]] || { echo '未安装面板';return 1; }
+  [[ $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' "$name") == "$dir" ]] || { echo '面板数据挂载不匹配，未修改容器'; return 1; }
 }
-
+read_port(){
+  port=$(sed -n 's/^PORT=\([0-9]*\)$/\1/p' "$1/settings")
+  [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || { echo '面板端口无效';return 1; }
+}
+current_image(){ image=$(docker inspect -f '{{.Image}}' "$name"); }
+need_v2(){
+  [[ -s $dir/singgather.sqlite && ! -L $dir/singgather.sqlite ]] || { echo '请先选择 2 从 v1 升级';return 1; }
+}
 password(){
+  local pass check
   read -rsp '新管理密码 (至少 12 位，回车随机生成): ' pass; echo
   if [[ -z $pass ]]; then
-    pass=$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')
-    generated=$pass
+    pass=$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n');generated=$pass
   else
     read -rsp '重复密码: ' check; echo
-    [[ $pass == "$check" ]] || { echo '密码不一致'; exit 1; }
+    [[ $pass == "$check" ]] || { echo '密码不一致';return 1; }
   fi
-  printf '%s\n' "$pass" | docker run --rm -i -v "$dir:/app/data" "$1" python panel.py password
+  printf '%s\n' "$pass" | docker run --rm -i --network none -v "$dir:/app/data" "$image" password
 }
 launch(){
-  local database_name=sgcontrol
-  if [[ -f $dir/db-name ]];then database_name=$(cat "$dir/db-name");fi
-  [[ $database_name =~ ^sgcontrol(_[a-zA-Z0-9]{8})?$ ]] || return 1
-  docker run -d --name "$1" --restart always "${core_args[@]}" --network host \
+  read_port "$dir" || return 1
+  docker run -d --name "$1" --restart always --label sg.managed=panel --network host \
     --security-opt no-new-privileges --cap-drop ALL --cap-add NET_BIND_SERVICE \
-    --env-file "$dir/settings" -e "DATABASE_URL=host=/sg-db user=sgcontrol dbname=$database_name sslmode=disable" \
-    -v $base_dir/postgres/socket:/sg-db:ro -v "$dir:/app/data" "$image" || return 1
-  for ((i=0;i<25;i++));do
-    if docker exec "$1" python -c 'import os,urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:"+os.environ["PORT"]+"/healthz",timeout=4).close()' 2>/dev/null; then return 0;fi
-    sleep 2
+    -e "PORT=$port" -v "$dir:/app/data" "${core_args[@]}" "$image" || return 1
+  for ((i=0;i<30;i++)); do
+    if docker exec "$1" sg-server health >/dev/null 2>&1;then return 0; fi
+    sleep 1
   done
-  docker logs --tail 12 "$1" >&2 || true
+  docker logs --tail 15 "$1" >&2 || true
   return 1
 }
-replace_service(){
-  local backup_name="$name-old" candidate="$name-next" old_id
-  old_id=$(docker inspect -f '{{.Id}}' "$name")
-  if docker container inspect "$backup_name" >/dev/null 2>&1 || docker container inspect "$candidate" >/dev/null 2>&1; then
-    echo "已有未完成的更新，请先检查 $backup_name 和 $candidate，原服务未停止。" >&2
-    return 1
-  fi
-  # Reserve the backup name before stopping the working container.
-  docker rename "$old_id" "$backup_name" || return 1
-  if [[ ${restoring:-0} != 1 ]] && ! docker stop "$old_id"; then
-    docker rename "$old_id" "$name"
-    return 1
-  fi
-  if launch "$candidate" && docker rename "$candidate" "$name"; then
-    docker rm "$old_id"
-    return 0
-  fi
-  echo '新容器未就绪，正在恢复旧容器' >&2
-  docker rm -f "$candidate" >/dev/null 2>&1 || true
-  docker rename "$old_id" "$name"
-  if [[ ${restoring:-0} != 1 ]]; then docker start "$old_id"; fi
-  return 1
-}
-
-# Backups are local, contain credentials, and never include PostgreSQL's raw files.
-backup_panel(){
-  local out was_running database_name=sgcontrol
+legacy_db(){
+  database_name=sgcontrol
   if [[ -f $dir/db-name ]];then database_name=$(cat "$dir/db-name");fi
   [[ $database_name =~ ^sgcontrol(_[a-zA-Z0-9]{8})?$ ]] || return 1
-  [[ -f $dir/auth.json && -f $dir/settings ]] || { echo '未找到面板数据';return 1; }
-  install -d -m700 /var/backups/singgather
-  out=$(mktemp -d /var/backups/singgather/snapshot-XXXXXXXX)
-  was_running=$(docker inspect -f '{{.State.Running}}' "$name")
-  if [[ $was_running == true ]];then docker stop "$name" >/dev/null; fi
-  if ! (set -e; docker exec sg-postgres pg_dump -U sgcontrol -d "$database_name" -Fc > "$out/control.dump" &&
-    docker exec -i sg-postgres pg_restore --list < "$out/control.dump" >/dev/null &&
-    tar -C "$dir" -czf "$out/panel.tgz" . &&
-    cd "$out" && sha256sum control.dump panel.tgz > SHA256SUMS);then
-    if [[ $was_running == true ]];then docker start "$name" >/dev/null;fi
-    echo '备份未完成，请检查磁盘及数据库';return 1
-  fi
-  if [[ $was_running == true ]];then docker start "$name" >/dev/null;fi
-  echo "已备份到 $out（含密钥，请妥善保管）"
+  [[ $(docker inspect -f '{{index .Config.Labels "sg.managed"}}' sg-postgres) == postgres ]] || { echo '找不到原项目 PostgreSQL，停止迁移';return 1; }
+  docker exec sg-postgres pg_isready -q -U sgcontrol -d "$database_name" || return 1
 }
-restore_panel(){
-  local input staging previous target
-  read -rp '本机备份目录名称（snapshot-...）：' input
-  [[ $input =~ ^snapshot-[[:alnum:]]{8}$ ]] || return 1
-  input=/var/backups/singgather/$input
-  [[ -d $input && ! -L $input && -f $input/SHA256SUMS ]] || return 1
-  (cd "$input" && sha256sum -c SHA256SUMS)
-  read -rp '将替换面板数据，请确认备份来自本人，输入 RESTORE：' confirm
-  [[ $confirm == RESTORE ]] || return 1
-  staging=$(mktemp -d "$base_dir/restore-XXXXXXXX")
-  tar --no-same-owner -xzf "$input/panel.tgz" -C "$staging"
-  [[ -f $staging/auth.json && -f $staging/settings && ! -L $staging/settings && ! -L $staging/auth.json ]] || return 1
-  target=$(docker inspect -f '{{.Image}}' "$name")
-  backup_panel
-  local db_name=sgcontrol_${staging: -8} restoring=1 bin
-  docker exec sg-postgres createdb -U sgcontrol "$db_name"
-  docker exec -i sg-postgres pg_restore -U sgcontrol --exit-on-error --no-owner -d "$db_name" < "$input/control.dump"
-  docker exec sg-postgres psql -U sgcontrol -d "$db_name" -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM sg_state'
-  printf '%s\n' "$db_name" > "$staging/db-name"
-  previous="$base_dir/previous-${staging: -8}"
-  [[ ! -e $previous ]] || return 1
-  image=$target
-  bin=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/usr/local/bin/sing-box"}}{{.Source}}{{end}}{{end}}' "$name")
-  if [[ -n $bin ]]; then
-    [[ $bin == "$dir"/sing-box-* && -f $bin ]] || return 1
-    install -m755 "$bin" "$staging/${bin##*/}"
-    core_args=(-v "$bin:/usr/local/bin/sing-box:ro")
+snapshot(){
+  install -d -m700 "$backup_root" || return 1
+  snapshot_dir=$(mktemp -d "$backup_root/snapshot-XXXXXXXX") || return 1
+  if [[ -s $dir/singgather.sqlite ]];then
+    docker run --rm --network none -v "$dir:/app/data" -v "$snapshot_dir:/snapshot" "$image" backup /snapshot/singgather.sqlite || return 1
+    cp "$dir/settings" "$snapshot_dir/" || return 1
+    (cd "$snapshot_dir" && sha256sum settings singgather.sqlite > SHA256SUMS) || return 1
+  else
+    legacy_db || return 1
+    docker exec sg-postgres pg_dump -U sgcontrol -d "$database_name" -Fc > "$snapshot_dir/control.dump" || return 1
+    docker exec -i sg-postgres pg_restore --list < "$snapshot_dir/control.dump" >/dev/null || return 1
+    tar -C "$dir" -czf "$snapshot_dir/panel.tgz" . || return 1
+    (cd "$snapshot_dir" && sha256sum control.dump panel.tgz > SHA256SUMS) || return 1
   fi
-  docker stop "$name" >/dev/null
-  if ! mv -- "$dir" "$previous";then docker start "$name";return 1;fi
-  if ! mv -- "$staging" "$dir";then mv -- "$previous" "$dir";docker start "$name";return 1;fi
-  if replace_service;then echo "恢复完成，原数据库未覆盖，原面板保留在 $previous";return;fi
-  mv -- "$dir" "$staging"; mv -- "$previous" "$dir"
-  docker start "$name";echo '恢复失败，已切回原数据';return 1
+  echo "已备份到 $snapshot_dir（包含凭证，请妥善保管）"
 }
-
-case $op in
-  6) backup_panel;;
-  7) restore_panel;;
-  1)
-    [[ ! -f $dir/settings ]] || { echo '已安装，请使用更新'; exit 1; }
-    build
-    if docker container inspect "$name" >/dev/null 2>&1; then
-      echo "同名容器 $name 已存在，未修改现有服务。"; exit 1
+# Staging and the active directory are on the same filesystem. Do not change
+# the old container or its mounts until the replacement has been validated.
+rollback(){
+  local rc=$?
+  trap - EXIT
+  if [[ ${swapping:-0} == 1 ]]; then
+    echo '切换中止，恢复原面板…' >&2
+    if [[ ${candidate_started:-0} == 1 ]];then docker rm -f "$candidate" >/dev/null 2>&1 || true; fi
+    if [[ -d $previous ]];then
+      if [[ -d $dir ]];then mv -- "$dir" "$stage" || exit 1;fi
+      mv -- "$previous" "$dir" || exit 1
     fi
+    if docker inspect "$old_name" >/dev/null 2>&1;then docker rename "$old_name" "$name" || exit 1;fi
+    docker start "$name" >/dev/null || exit 1
+  fi
+  exit "$rc"
+}
+switch_panel(){
+  local action=$1 input=${2:-} db=$base_dir/postgres/socket bin
+  candidate=$name-next;old_name=$name-old
+  if docker inspect "$candidate" >/dev/null 2>&1 || docker inspect "$old_name" >/dev/null 2>&1;then echo '已有未完成的切换，请先检查容器';return 1;fi
+  stage=$(mktemp -d "$base_dir/stage-XXXXXXXX");previous="$base_dir/previous-${stage: -8}"
+  [[ ! -e $previous ]] || return 1
+  if [[ ! -s $dir/singgather.sqlite ]]; then legacy_db;action=migrate;fi
+  bin=${core_args[1]%%:*};[[ $bin == "$dir"/sing-box-* && -f $bin ]] || { echo '非标准核心挂载，未切换';return 1; }
+  install -m755 "$bin" "$stage/${bin##*/}"
+  trap rollback EXIT
+  swapping=1
+  docker stop -t 35 "$name" >/dev/null
+  snapshot
+  case $action in
+    migrate)
+      docker run --rm --network none --cap-drop ALL -v "$dir:/legacy:ro" -v "$db:/sg-db:ro" -v "$stage:/app/data" \
+        -e "DATABASE_URL=host=/sg-db user=sgcontrol dbname=$database_name sslmode=disable" "$image" import-v1 /legacy
+      cp "$dir/settings" "$stage/settings";;
+    update|restore)
+      if [[ $action == update ]];then input=$snapshot_dir;fi
+      cp "$input/singgather.sqlite" "$input/settings" "$stage/";;
+  esac
+  read_port "$stage"
+  docker run --rm --network none -v "$stage:/app/data" "${core_args[@]}" "$image" verify
+  docker rename "$name" "$old_name"
+  mv -- "$dir" "$previous"
+  mv -- "$stage" "$dir"
+  candidate_started=1
+  launch "$candidate"
+  docker rename "$candidate" "$name"
+  swapping=0;trap - EXIT
+  docker rm "$old_name" >/dev/null
+  if [[ $action == migrate ]];then
+    docker update --restart=no sg-postgres >/dev/null && docker stop sg-postgres >/dev/null || echo '请检查旧 PostgreSQL 是否已停止'
+  fi
+  echo "已切换至 v2，原目录保留在 $previous"
+}
+case $op in
+  1)
+    [[ ! -e $dir/settings && ! -e $dir/singgather.sqlite ]] || { echo '已安装，请选择更新';exit 1; }
+    build
+    if docker inspect "$name" >/dev/null 2>&1; then echo '同名容器已存在';exit 1;fi
+    [[ -d $base_dir ]] || install -d -m755 "$base_dir"
     install -d -m700 "$dir"
-    prepare_core
-    read -rp '本机面板端口 [8090]: ' port
-    port=${port:-8090}
+    read -rp '本机面板端口 [8090]: ' port;port=${port:-8090}
     [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || exit 1
-    database
-    password "$image"
-    echo "PORT=$port" > "$dir/settings"
+    prepare_core
+    password
+    printf 'PORT=%s\n' "$port" > "$dir/settings"
+    [[ -z $generated ]] || printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"
     launch "$name"
     echo "面板: http://127.0.0.1:$port";;
-  2|5)
-    docker inspect "$name" >/dev/null
-    if [[ $op == 5 ]]; then
-      image=$(docker inspect -f '{{.Image}}' "$name")
-      read -rp '输入确认要安装的稳定核心版本（如 1.14.9，回车取消）: ' requested
-      [[ -n $requested ]] || exit 0
-      [[ $requested =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '版本号无效'; exit 1; }
-      prepare_core "v$requested"
-      config=live.json
-      if [[ $role == 1 ]]; then config=local/live.json; fi
-      if [[ -f $dir/$config ]]; then
-        docker run --rm --network host "${core_args[@]}" -v "$dir:/app/data:ro" "$image" sing-box check -c "/app/data/$config"
-      fi
-    else
-      if [[ -d $src/.git && -z ${SG_IMAGE:-} ]]; then git -C "$src" pull --ff-only; fi
-      build
-      keep_core
-    fi
-    database
-    if [[ -f $dir/nodes.json && ! -f $dir/nodes.pre-postgres.json ]];then cp -p "$dir/nodes.json" "$dir/nodes.pre-postgres.json"; fi
-    replace_service;;
+  2)
+    validate_panel;build;keep_core;switch_panel update;;
   3)
-    read -rp "永久删除 $name、项目 PostgreSQL 及全部面板数据？输入 DELETE: " yes
+    validate_panel;need_v2
+    read -rp '永久删除 v2 面板容器和当前 SQLite 数据？保留备份、旧数据库和独立 Agent。输入 DELETE: ' yes
     [[ $yes == DELETE ]] || exit 1
-    docker info >/dev/null
-    if docker inspect "$name" >/dev/null 2>&1; then docker rm -f "$name"; fi
-    [[ ! -L $base_dir && ! -L $dir ]] || exit 1
-    if docker inspect sg-postgres >/dev/null 2>&1;then
-      [[ $(docker inspect -f '{{index .Config.Labels "sg.managed"}}' sg-postgres) == postgres ]] || exit 1
-      docker rm -f sg-postgres
-    fi
-    rm -rf -- "${base_dir:?}/panel" "${base_dir:?}/postgres"
-    docker image rm "$image" 2>/dev/null || true;;
+    docker rm -f "$name"
+    rm -rf -- "${base_dir:?}/panel"
+    remove_ufw panel;exit 0;;
   4)
-    [[ $role == 1 ]] || { echo '仅面板支持'; exit 1; }
-    password "$(docker inspect -f '{{.Image}}' "$name")"
-    docker restart "$name";;
+    validate_panel;need_v2;current_image
+    docker stop -t 35 "$name" >/dev/null
+    trap 'docker start "$name" >/dev/null' EXIT
+    password
+    [[ -z $generated ]] || printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"
+    docker start "$name" >/dev/null;trap - EXIT;;
+  5)
+    validate_panel;need_v2;current_image
+    read -rp '输入稳定核心版本号（如 1.14.9，回车取消）：' requested
+    [[ -n $requested ]] || exit 0
+    [[ $requested =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+    prepare_core "v$requested";switch_panel update;;
+  6)
+    validate_panel;current_image
+    if [[ ! -s $dir/singgather.sqlite ]];then
+      docker stop -t 35 "$name" >/dev/null;trap 'docker start "$name" >/dev/null' EXIT
+    fi
+    snapshot;;
+  7)
+    validate_panel;need_v2;current_image;keep_core
+    read -rp 'v2 备份目录名称（snapshot-...）：' input
+    [[ $input =~ ^snapshot-[[:alnum:]]{8}$ ]] || exit 1
+    input=$backup_root/$input
+    [[ -d $input && ! -L $input && -f $input/singgather.sqlite && -f $input/settings ]] || exit 1
+    (cd "$input" && sha256sum settings singgather.sqlite | cmp - SHA256SUMS)
+    read -rp '恢复前将自动备份当前数据，输入 RESTORE 确认：' confirm
+    [[ $confirm == RESTORE ]] || exit 1
+    switch_panel restore "$input";;
   *) exit 1;;
 esac
-if [[ $op == 3 ]]; then remove_ufw panel; fi
-if [[ -n ${generated:-} ]]; then printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"; fi
-if [[ $op == 1 || $op == 2 || $op == 7 ]]; then setup_ufw panel; fi
+if [[ $op == 1 || $op == 2 || $op == 5 || $op == 7 ]];then setup_ufw panel;fi
 echo '完成'
-

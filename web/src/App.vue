@@ -352,6 +352,7 @@ function line(n?: Dict) {
 }
 function protocol() {
   const f = form.value;
+  if (f.id && f.role !== "relay" && f.kind === "shadowsocks") return;
   if (f.role !== "relay") f.kind = "shadowsocks";
   f.family =
     f.role === "dual" || (f.role === "relay" && f.kind === "shadowsocks")
@@ -452,7 +453,7 @@ function drop(id: string, group: string) {
         >{{ label }}</a
       >
       <form @submit.prevent="logout">
-        <button>退出登录</button><small>v2.0 · 预览版</small>
+        <button>退出登录</button><small>v2.0.0</small>
       </form>
     </aside>
     <main>
