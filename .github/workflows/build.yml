@@ -62,13 +62,12 @@ jobs:
           docker exec sg-test sg-server backup /app/data/snapshot.sqlite
       - name: Verify native Agent enrollment and WSS wakeup
         run: |
-          docker build -t sg-harness - <<'EOF'
-          FROM sg-release AS panel
-          FROM python:3.13-alpine
-          RUN apk add --no-cache libstdc++ && pip install --no-cache-dir cryptography
-          COPY --from=panel /usr/local/bin/sing-box /usr/local/bin/sing-box
-          EOF
-          docker run --rm -i --network container:sg-test -e SG_DISPOSABLE_TEST=yes -v "$PWD/dist:/tests:ro" sg-harness python - < ci/smoke.py
+          set -o pipefail
+          docker run --rm --network none -e SG_DISPOSABLE_TEST=yes --entrypoint sh -v "$PWD/dist:/tests:ro" sg-release -ec '
+            mkdir -p /run/sg-agent /opt/singgather/native/bin
+            ln -s /usr/local/bin/sing-box /opt/singgather/native/bin/sing-box
+            exec /tests/server.test -test.run "^TestNativeEnrollment$" -test.v -test.timeout=55s
+          ' 2>&1 | tee /tmp/native.log || { echo "::error::$(tail -n 6 /tmp/native.log | tr '\n' ' ')"; exit 1; }
       - name: Exercise menu install, backup, restore, update and removal on runner
         run: |
           set -o pipefail
@@ -92,7 +91,8 @@ jobs:
         run: |
           existing=$(git ls-remote --tags origin refs/tags/v1.0.0)
           previous=906f9ab63f6b94c4d7c235cd5e80097a8a432074
-          if [[ -n $existing && ${existing%%[[:space:]]*} != "$previous" ]]; then echo 'Version already released'; exit 0; fi
+          current=$(git ls-remote --tags origin refs/tags/v1.0.0 | cut -f1)
+          if [[ -n $current && $current != "$previous" ]];then echo 'Version already released';exit 0;fi
           if [[ -n $existing ]]; then
             gh api "repos/$GITHUB_REPOSITORY/releases/tags/v1.0.0" | jq -e '.id==480257347 and .immutable==false'
           fi
@@ -111,6 +111,12 @@ jobs:
           gh release create v1.0.0 --latest --target "$GITHUB_SHA" --title 'SingGather · 星聚 v1.0.0' --notes-file docs/release-v1.md dist/install.sh dist/SHA256SUMS dist/sg-agent-linux-* dist/sg-server-linux-* dist/singgather-linux-*.tar.gz
           docker buildx imagetools create -t "$image:latest" "$image:v1.0.0"
           test "$(gh release view v1.0.0 --json assets --jq '.assets | length')" = 8
+          for pair in agent-beta.4:479821437 agent-beta.5:480054254 agent-beta.6:480060541 agent-rc.2:480226774; do
+            tag=${pair%:*};rid=${pair#*:}
+            if [[ $(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.id' 2>/dev/null || true) == "$rid" ]];then
+              gh release delete "$tag" --cleanup-tag --yes
+            fi
+          done
           if [[ $(git ls-remote --tags origin refs/tags/v2.0.0 | cut -f1) == eb1aaf0a6470edf0c0d2e6785c662be1c51500f5 ]]; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v2.0.0" --jq '.id')" = 480287945
             gh release delete v2.0.0 --cleanup-tag --yes
