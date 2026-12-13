@@ -162,3 +162,5 @@ section { overflow: hidden; margin: 16px 0; }
 
 .coreOps .strategyBtn { color:#265bc3; border:0; padding:4px 0 0; background:transparent; }
 .coreOps [data-legacy] { color:#a3650b; font:12px system-ui; }
+.latency{display:flex;align-items:center;gap:6px;font-size:12px;color:#64748b;font-variant-numeric:tabular-nums;margin-top:3px;white-space:nowrap}
+.latency canvas{width:96px;height:20px}

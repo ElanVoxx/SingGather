@@ -146,9 +146,61 @@ def remote_sync():
     return fetch
 
 
+class Sampler:
+    """One background TCP connect at a time, only to live exit outbounds."""
+
+    def __init__(self):
+        self.rev = None
+        self.due = {}
+        self.worker = None
+        self.result = None
+
+    def measure(self, rev, endpoint):
+        start = time.monotonic()
+        try:
+            with socket.create_connection(
+                (endpoint["server"], endpoint["server_port"]), timeout=3
+            ):
+                ms = max(1, int((time.monotonic() - start) * 1000))
+        except (OSError, UnicodeError, ValueError):
+            ms = -1
+        self.result = (rev, endpoint["tag"][5:], ms)
+
+    def report(self, report, rev, live):
+        if not rev or (self.worker and self.worker.is_alive()):
+            return
+        if self.result:
+            old, target, ms = self.result
+            self.result = None
+            if old == rev:
+                report.update(probe_target=target, probe_ms=ms)
+        if self.rev != rev:
+            try:
+                cfg = json.loads(live.read_bytes())
+            except (OSError, ValueError):
+                return
+            self.exits = {
+                o["tag"]: o for o in cfg["outbounds"] if o["tag"].startswith("exit-")
+            }
+            self.due = {tag: self.due.get(tag, 0) for tag in self.exits}
+            self.rev = rev
+        if not self.due:
+            return
+        tag = min(self.due, key=self.due.get)
+        now = time.monotonic()
+        if self.due[tag] > now:
+            return
+        self.due[tag] = now + 300
+        self.worker = threading.Thread(
+            target=self.measure, args=(rev, self.exits[tag]), daemon=True
+        )
+        self.worker.start()
+
+
 def main(local_sync=None):
     os.umask(0o077)
     fetch = local_sync or remote_sync()
+    sampler = Sampler()
     directory = Path("data/local" if local_sync else "data")
     directory.mkdir(parents=True, exist_ok=True)
     live, tmp = directory / "live.json", directory / "new.json"
@@ -194,6 +246,9 @@ def main(local_sync=None):
                 direct_resolver="1",
                 wildcard_listen="1",
             )
+            report["probe"] = "1"
+            if state == "running" and not error:
+                sampler.report(report, rev, live)
             if error == "apply" and reason:
                 report["reason"] = reason
                 if failed_tag:

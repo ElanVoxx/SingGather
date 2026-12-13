@@ -25,7 +25,7 @@ def decode(s):
 
 def share_url(node):
     o = node["outbound"]
-    host = o["server"]
+    host = node.get("share_ip", o["server"])
     if ":" in host:
         host = f"[{host}]"
     dest = f"{host}:{o['server_port']}"
@@ -253,7 +253,7 @@ def config(nodes, agent, wildcard=True):
         if n.get("agent") != agent:
             continue
         # Stored IPs are advertised addresses, not necessarily local interfaces.
-        address = n["outbound"]["server"]
+        address = n["inbound"]["listen"]
         listen = ("::" if ":" in address else "0.0.0.0") if wildcard else address
         inbound = dict(n["inbound"], tag=tag, listen=listen)
         if listen == "::":

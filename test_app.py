@@ -80,6 +80,71 @@ class Cases(unittest.TestCase):
         self.assertEqual(cfg["inbounds"][-1]["listen"], "::")
         self.assertEqual(cfg["route"]["rules"][-1]["action"], "reject")
 
+    def test_share_ip_and_samples(self):
+        from core import share_url
+
+        nodes = {k: dict(name=k, role="agent") for k in "ab"}
+        dest = line(
+            name="exit",
+            kind="shadowsocks",
+            role="exit",
+            agent="b",
+            ip="192.0.2.2",
+            transport_ip="192.0.2.3",
+        )
+        panel.change(nodes, dest)
+        target = list(nodes)[-1]
+        panel.change(nodes, line(target=target))
+        entry = list(nodes)[-1]
+        before = [config(nodes, k) for k in "ab"]
+        panel.change(nodes, line(op="edit", id=entry, ip="192.0.2.12"))
+        panel.change(nodes, dict(dest, op="edit", id=target, ip="192.0.2.13"))
+        self.assertIn("192.0.2.12", share_url(nodes[entry]))
+        self.assertEqual(before, [config(nodes, k) for k in "ab"])
+        self.assertEqual(before[0]["outbounds"][1]["server"], "192.0.2.3")
+        with patch.object(panel, "latencies", {}):
+            for i in range(26):
+                with patch("panel.time.time", return_value=300 * i):
+                    for t in [target, target, "other"]:
+                        panel.record_latency(
+                            "a", before[0], dict(probe_target=t, probe_ms=i)
+                        )
+            self.assertEqual(list(panel.latencies["a"]), [target])
+            self.assertEqual(len(panel.latencies["a"][target][1]), 24)
+            panel.record_latency("a", before[1], {})
+            self.assertFalse(panel.latencies["a"])
+
+    def test_sampler(self):
+        import agent, socket
+
+        with tempfile.TemporaryDirectory() as d, socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            live = Path(d) / "live.json"
+            live.write_text(
+                json.dumps(
+                    dict(
+                        outbounds=[
+                            dict(tag="direct"),
+                            dict(
+                                tag="exit-a",
+                                server="127.0.0.1",
+                                server_port=server.getsockname()[1],
+                            ),
+                        ]
+                    )
+                )
+            )
+            sampler = agent.Sampler()
+            report = {}
+            sampler.report(report, "rev", live)
+            first = sampler.worker
+            first.join(4)
+            sampler.report(report, "rev", live)
+            self.assertEqual(report["probe_target"], "a")
+            self.assertGreaterEqual(report["probe_ms"], 1)
+            self.assertIs(first, sampler.worker)
+
     def test_policy(self):
         for ip in ("192.0.2.1", "::ffff:192.0.2.1", "::", "example.org"):
             with self.assertRaises(ValueError):

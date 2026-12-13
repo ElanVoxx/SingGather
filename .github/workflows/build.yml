@@ -40,8 +40,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! gh release view agent-beta.5 >/dev/null 2>&1; then
-            gh release create agent-beta.5 --prerelease --target "$GITHUB_SHA" --title 'Native Agent · beta.5' --notes 'Linux systemd, amd64 / arm64. Verify SHA256SUMS before installation.' dist/sg-agent-linux-* dist/SHA256SUMS
+          if ! gh release view agent-beta.6 >/dev/null 2>&1; then
+            gh release create agent-beta.6 --prerelease --target "$GITHUB_SHA" --title 'Native Agent · beta.6' --notes 'Linux systemd, amd64 / arm64. Verify SHA256SUMS before installation.' dist/sg-agent-linux-* dist/SHA256SUMS
           fi
       - if: github.ref == 'refs/heads/main'
         env:

@@ -49,6 +49,7 @@ func (t *tail) reason() string {
 }
 
 type engine struct {
+	probes    sampler
 	proc      *exec.Cmd
 	done      chan error
 	rev       string
@@ -193,7 +194,10 @@ func (e *engine) report() url.Values {
 	} else if e.failure != "" {
 		state = "failed"
 	}
-	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}}
+	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}, "probe": {"1"}}
+	if state == "running" && e.failure == "" {
+		e.probes.report(f, e.rev)
+	}
 	if e.failure != "" {
 		f.Set("error", "apply")
 		f.Set("reason", e.failure)

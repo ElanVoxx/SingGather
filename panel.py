@@ -33,7 +33,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="0.1.0-beta.5",
+    APP_VERSION="0.1.0-beta.6",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -45,6 +45,7 @@ lock = threading.Lock()
 status = {}
 addresses = {}
 cores = {}
+latencies = {}
 tickets = {}
 
 
@@ -77,7 +78,15 @@ def log_event(id, name, message, level="info"):
 
 
 def clear_runtime(id):
-    for table in (status, cores, addresses, confirmed, last_reports, retries):
+    for table in (
+        status,
+        cores,
+        addresses,
+        confirmed,
+        last_reports,
+        retries,
+        latencies,
+    ):
         table.pop(id, None)
 
 
@@ -247,12 +256,41 @@ def record_addresses(id, report):
     addresses[id] = valid
 
 
+def record_latency(id, cfg, report):
+    if not report.get("probe_target") and not latencies.get(id):
+        return
+    # Accept only measurements of this agent's active, configured exits.
+    endpoints = {
+        o["tag"][5:]: (o["server"], o["server_port"])
+        for o in cfg["outbounds"]
+        if o["tag"].startswith("exit-")
+    }
+    history = latencies.setdefault(id, {})
+    for target in list(history):
+        if history[target][0] != endpoints.get(target):
+            del history[target]
+    target = report.get("probe_target")
+    if target not in endpoints:
+        return
+    try:
+        ms = int(report.get("probe_ms", ""))
+    except (ValueError, TypeError):
+        return
+    if not -1 <= ms <= 10000:
+        return
+    now = int(time.time())
+    points = history.setdefault(target, (endpoints[target], deque(maxlen=24)))[1]
+    if not points or now - points[-1][0] >= 240:
+        points.append((now, ms))
+
+
 def heartbeat(nodes, id, rev, error, report=None):
     report = report or {}
     state = report.get("core_state")
     if state in ("paused", "running", "failed", "starting"):
         cores[id] = dict(
             state=state,
+            probe=report.get("probe") == "1",
             version=report.get("version", "")[:48],
             runtime=(
                 "内置"
@@ -276,6 +314,8 @@ def heartbeat(nodes, id, rev, error, report=None):
         matches = False
     if state in ("starting", "failed"):
         matches = False
+    if matches and state == "running" and not error:
+        record_latency(id, cfg, report)
     stale_error = (
         error
         and report.get("failed_rev")
@@ -452,9 +492,12 @@ def change(nodes, f):
         source = f.get("source", "").strip()
         if target and nodes[target].get("agent"):
             dest = nodes[target]
-            if not source and not source_for(entry | {"source": ""}, dest):
+            if not source:
                 version = ip_address(dest["inbound"]["listen"]).version
                 source = addresses.get(entry["agent"], {}).get("ipv" + str(version), "")
+            if not source and "mode" in f:
+                raise ValueError("请填写入口服务器实际出口 IP")
+            source = source or entry["outbound"]["server"]
             if not source_for(dict(entry, source=source), dest):
                 raise ValueError("请填写与落地同地址族的入口服务器实际出口 IP")
         else:
@@ -477,7 +520,7 @@ def change(nodes, f):
             agent=entry["agent"],
             role="relay",
             target=target,
-            ip=entry["outbound"]["server"],
+            ip=entry.get("share_ip", entry["outbound"]["server"]),
             kind=inbound["type"],
             method=inbound.get("method"),
             sni=inbound.get("tls", {}).get("server_name", ""),
@@ -552,7 +595,28 @@ def change(nodes, f):
         or nodes[target].get("agent") == agent
     ):
         raise ValueError("只能选择其他服务器的落地")
-    i, o = build(f, previous)
+    # Share links, transport endpoints and the listener family are separate.
+    share_ip = str(ip_address(f["ip"]))
+    public = ip_address(share_ip)
+    if (
+        public.is_unspecified
+        or public.is_multicast
+        or getattr(public, "ipv4_mapped", None)
+        or "%" in share_ip
+    ):
+        raise ValueError("请填写有效的分享 IP")
+    endpoint_ip = (previous or {}).get("outbound", {}).get("server", share_ip)
+    if f.get("family", str(public.version)) != str(public.version):
+        raise ValueError("分享 IP 与所选监听地址族不一致")
+    if f["role"] == "relay" and ip_address(endpoint_ip).version != public.version:
+        endpoint_ip = share_ip
+    if f["role"] == "exit":
+        if "family" in f and not f.get("transport_ip", "").strip():
+            raise ValueError("请填写中转连接落地的实际 IP")
+        endpoint_ip = f.get("transport_ip", "").strip() or endpoint_ip
+    if ip_address(endpoint_ip).version != public.version:
+        raise ValueError("分享 IP 与监听地址族不一致，请检查 IPv4 / IPv6 设置")
+    i, o = build(dict(f, ip=endpoint_ip), previous)
     if previous:
         edit_credentials(i, o, f)
         if f["role"] == "exit" and any(
@@ -575,6 +639,7 @@ def change(nodes, f):
         agent=agent,
         target=target,
         source=previous.get("source", "") if previous else new_source,
+        share_ip=share_ip,
         inbound=i,
         outbound=o,
         dual=f["role"] == "exit" and f.get("dual") == "on",
@@ -754,7 +819,21 @@ def api_status():
     with lock:
         states, seen = server_states(snapshot())
         return dict(
-            states=states, seen=seen, addresses=addresses.copy(), cores=cores.copy()
+            states=states,
+            seen=seen,
+            addresses=addresses.copy(),
+            cores=cores.copy(),
+            latency=(
+                {
+                    host: {
+                        target: list(points) for target, (_, points) in history.items()
+                    }
+                    for host, history in latencies.items()
+                    if host in states
+                }
+                if request.args.get("latency")
+                else {}
+            ),
         )
 
 

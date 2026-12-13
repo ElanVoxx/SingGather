@@ -73,10 +73,12 @@ function editNode(btn) {
   for (const o of f.agent.options) o.disabled = !o.selected;
   for (const o of f.role.options) o.disabled = (o.value === 'relay') !== (d.role === 'relay');
   updateLine(false);
+  f.family.value = d.transport.includes(':') ? '6' : '4';
   f.ip.value = d.ip;
+  f.transport_ip.value = d.transport;
   f.ip.dataset.manual = '1';
   validateIP();
-  byId('ipHint').textContent = '当前对外地址，可手动修改。';
+  byId('ipHint').textContent = '当前分享地址，可手动修改。';
   byId('legacyExit').hidden = !(d.role === 'exit' && d.type === 'vless');
   byId('lineBox').showModal();
 }
@@ -164,7 +166,7 @@ function paintCores(states, cores) {
 }
 paintCores(...JSON.parse(byId('coreData').textContent));
 
-function routeNode(id, host, target, {source, ip, name}) {
+function routeNode(id, host, target, {source, name}) {
   const f = byId('routeForm').elements;
   f.id.value = id;
   for (const o of f.target.options) o.hidden = o.disabled = !!o.value && o.dataset.host === host;
@@ -186,7 +188,7 @@ function routeNode(id, host, target, {source, ip, name}) {
     const opt = f.target.selectedOptions[0],
       managed = !!opt?.dataset.host;
     byId('sourceField').hidden = f.source.disabled = !managed;
-    f.source.value = managed ? ((f.target.value === target && source) || ((ip.includes(':') ? 'ipv6' : 'ipv4') === opt.dataset.family ? ip : ips[host]?.[opt.dataset.family]) || '') :
+    f.source.value = managed ? ((f.target.value === target && source) || ips[host]?.[opt.dataset.family] || '') :
       '';
   };
   f.target.onchange = fillSource;
@@ -210,24 +212,19 @@ function server(id = '', url = '') {
 function fillIP() {
   const {agent,role,kind,ip}=lineFields();
   const addr = ips[agent.value] || {};
-  const prefer6 = role.value === 'dual' || (role.value === 'relay' && kind.value === 'shadowsocks');
-  const family = prefer6 ? 'IPv6' : role.value === 'exit' ? 'IPv4 或 IPv6' : 'IPv4';
-  ip.value = prefer6 ? (addr.ipv6 || '') : (addr.ipv4 || (role.value === 'exit' && addr.ipv6) || '');
+  const prefer6 = lineFields().family.value === '6';
+  const family = prefer6 ? 'IPv6' : 'IPv4';
+  ip.value = prefer6 ? (addr.ipv6 || '') : (addr.ipv4 || '');
   ip.dataset.manual = '';
-  ip.placeholder = '手动填写 ' + (role.value === 'dual' ? 'IPv6 或 IPv4' : family);
+  ip.placeholder = '手动填写 ' + family;
   byId('ipHint').textContent = (ip.value ? '已填入 Agent 上报的地址，可手动修改。' : '未获取到 ' + family + '，请检查 Agent 版本或手动填写。') +
-    (role.value === 'relay' && prefer6 ? ' 直连 SS2022 仅支持 IPv6。' : '');
+    (role.value === 'relay' && kind.value === 'shadowsocks' ? ' 直连 SS2022 仅支持 IPv6。' : '');
   validateIP();
 }
 
 function validateIP() {
-  const {
-    ip,
-    role,
-    kind
-  } = lineFields();
-  ip.setCustomValidity(role.value === 'relay' && kind.value === 'shadowsocks' && ip.value && !ip.value.includes(
-    ':') ? 'SS2022 直连仅支持 IPv6' : '')
+  const {ip} = lineFields();
+  ip.setCustomValidity(ip.value && ip.value.includes(':') !== (lineFields().family.value === '6') ? '分享 IP 与监听地址族不一致' : '')
 }
 
 function setProtocols(preferred) {
@@ -244,12 +241,18 @@ function setProtocols(preferred) {
 function updateLine(refreshAddress = true) {
   const { role, kind, sni, method } = lineFields();
   const reality = role.value === 'relay' && kind.value === 'vless';
+  byId('transportField').hidden = lineFields().transport_ip.disabled = role.value === 'relay';
   byId('dualHint').hidden = role.value === 'relay';
   byId('ssFields').hidden = byId('ssFields').disabled = reality;
   byId('realityFields').hidden = byId('realityFields').disabled = !reality;
   byId('methodField').hidden = method.disabled = reality;
   byId('sniField').hidden = byId('sniPreset').disabled = sni.disabled = !reality;
   sni.required = reality;
+  const f = lineFields();
+  const only6 = role.value === 'relay' && kind.value === 'shadowsocks';
+  f.family.options[0].disabled = only6;
+  if (refreshAddress || only6) f.family.value = only6 || role.value === 'dual' ||
+    (role.value === 'exit' && !ips[f.agent.value]?.ipv4 && ips[f.agent.value]?.ipv6) ? '6' : '4';
   if (refreshAddress) fillIP();
 }
 
@@ -258,6 +261,7 @@ document.addEventListener('change', e => {
   // The hidden input named "id" shadows HTMLFormElement.id.
   if (!field.form || field.form !== byId('lineForm')) return;
   const f = lineFields();
+  if (field === f.family) {fillIP(); return;}
   if (field === byId('sniPreset')) {
     if (field.value) f.sni.value = field.value;
     field.value = '';
@@ -471,7 +475,7 @@ async function refreshStatus() {
   const label = byId('refreshState');
   if (document.hidden) return;
   try {
-    const r = await fetch('/api/status', {
+    const r = await fetch(document.querySelector('.latency') ? '/api/status?latency=1' : '/api/status', {
       cache: 'no-store',
       signal: AbortSignal.timeout(4500)
     });
@@ -484,10 +488,12 @@ async function refreshStatus() {
       states,
       seen,
       addresses,
+      latency,
       cores
     } = await r.json();
     if (label !== byId('refreshState')) return;
     ips = addresses;
+    paintLatency(latency, cores, states);
     paintCores(states, cores);
     if (!label) return;
     for (const el of document.querySelectorAll('[data-state]')) {
@@ -681,3 +687,42 @@ async function copyConfigText(){
   catch {window.getSelection().selectAllChildren(byId('configJSON'));byId('copyConfig').textContent='已选中，请手动复制'}
 }
 initLogs();
+
+function paintLatency(history, cores, states) {
+  for (const el of document.querySelectorAll('.latency')) {
+    const {entry, exit} = el.dataset;
+    const core = cores[entry];
+    const points = history?.[entry]?.[exit] || [];
+    const [stamp, ms] = points.at(-1) || [];
+    const state = states[entry] === '离线' ? '离线' : core?.state === 'paused' ? '已暂停' :
+      core && !core.probe ? '需更新 Agent' : states[entry] !== '已同步' ? '待同步' :
+      !stamp ? '等待采样' : Date.now()/1000 - stamp > 720 ? '数据过期' : ms < 0 ? '连接失败' : `${ms} ms`;
+    const key = `${stamp}/${state}/${points.length}`;
+    if (el.dataset.key === key) continue;
+    el.dataset.key = key;
+    el.textContent = `TCP · ${state}`;
+    el.title = '入口 → 落地 TCP 建连耗时，约每 5 分钟一次，不含代理握手。';
+    if (!stamp) continue;
+    const valid = points.map(p=>p[1]).filter(v=>v>=0);
+    const low = Math.min(...valid), high = Math.max(...valid);
+    el.title += `\n最近采样 ${new Date(stamp*1000).toLocaleTimeString()} · ${points.length} 次` +
+      (valid.length ? ` · ${low}–${high} ms` : '') + ` · 失败 ${points.length-valid.length} 次`;
+    const canvas = document.createElement('canvas');
+    canvas.width = 192; canvas.height = 40;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(2,2); ctx.lineWidth = 1.4; ctx.strokeStyle = '#169b85';
+    let prev;
+    for (const [i,[ts,v]] of points.entries()) {
+      const x = 94 - (points.length-1-i)*4;
+      const y = v < 0 ? 17 : 10 - 7*(2*v-low-high)/Math.max(10,high-low);
+      if (prev && v >= 0 && ts-prev.ts < 720) {
+        ctx.beginPath();ctx.moveTo(prev.x,prev.y);ctx.lineTo(x,y);ctx.stroke();
+      }
+      ctx.fillStyle = v < 0 ? '#d15a4a' : '#169b85';
+      ctx.beginPath();ctx.arc(x,y,1.6,0,Math.PI*2);ctx.fill();
+      prev = v < 0 ? null : {x,y,ts};
+    }
+    canvas.setAttribute('aria-label',el.title);
+    el.append(canvas);
+  }
+}
