@@ -12,6 +12,17 @@ import (
 
 var endpointPattern = regexp.MustCompile(`^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`)
 
+func (ns Nodes) nextNodeRank() *int {
+	rank := 0
+	for _, x := range ns.ordered() {
+		if x.Role != "agent" {
+			x.Rank = ptr(rank)
+			rank++
+		}
+	}
+	return ptr(rank)
+}
+
 func (s *State) change(f url.Values, port int) (string, error) {
 	ns := s.Nodes
 	id := f.Get("id")
@@ -22,11 +33,32 @@ func (s *State) change(f url.Values, port int) (string, error) {
 	if n == nil && !slices.Contains([]string{"local", "agent", "url", "line", "order"}, op) {
 		return "", bad
 	}
-	if name != "" {
+	if op == "line" && name == "" {
+		if a := ns.get(f.Get("agent")); a != nil {
+			name = a.Name
+		}
+	}
+	// Servers and nodes have separate names. A node may inherit its server's name.
+	checkName := func(value string, server bool, except string) error {
 		for _, other := range ns {
-			if other.Name == name && (other != n || op == "agent" || op == "line" || op == "url") {
-				return "", errors.New("名称重复")
+			if other.ID != except && (other.Role == "agent") == server && other.Name == value {
+				return errors.New("名称重复，请修改名称")
 			}
+		}
+		return nil
+	}
+	switch op {
+	case "line", "agent", "edit", "rename":
+		except := ""
+		if op == "edit" || op == "rename" {
+			except = id
+		}
+		if e := checkName(name, op == "agent" || op == "rename", except); e != nil {
+			return "", e
+		}
+	case "local":
+		if e := checkName("面板本机", true, ""); e != nil {
+			return "", e
 		}
 	}
 	switch op {
@@ -118,7 +150,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 		}
 	case "url", "edit_url":
 		if op == "url" {
-			n = &Node{ID: token(8), Role: "exit"}
+			n = &Node{ID: token(8), Role: "exit", Rank: ns.nextNodeRank()}
 			s.Nodes = append(ns, n)
 		}
 		if n.Agent != "" || n.Role != "exit" {
@@ -138,6 +170,9 @@ func (s *State) change(f url.Values, port int) (string, error) {
 			}
 		}
 		if name != "" {
+			if e := checkName(name, false, n.ID); e != nil {
+				return "", e
+			}
 			n.Name = name
 		}
 		n.Note = f.Get("note")
@@ -220,14 +255,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 			copy := *n
 			old = &copy
 		} else {
-			rank := 0
-			for _, x := range ns.ordered() {
-				if x.Role != "agent" {
-					x.Rank = ptr(rank)
-					rank++
-				}
-			}
-			n = &Node{ID: token(8), Agent: agent, Role: role, Rank: ptr(rank)}
+			n = &Node{ID: token(8), Agent: agent, Role: role, Rank: ns.nextNodeRank()}
 			s.Nodes = append(ns, n)
 		}
 		n.Name, n.Note, n.Dual = name, f.Get("note"), dual && role == "exit"

@@ -235,3 +235,50 @@ func TestNewExitsWithoutFormID(t *testing.T) {
 		t.Fatal("bound exit changed family")
 	}
 }
+
+func TestDefaultNodeNameAndImportedOrder(t *testing.T) {
+	s := testServer(t)
+	s.Nodes = Nodes{&Node{ID: "a", Role: "agent", Name: "West"}}
+	add := func(f url.Values) *Node {
+		t.Helper()
+		if _, err := s.mutate(f); err != nil {
+			t.Fatal(err)
+		}
+		return s.Nodes[len(s.Nodes)-1]
+	}
+	line := values("op", "line", "agent", "a", "port", "12000", "role", "relay", "kind", "vless", "ip", "192.0.2.1", "sni", "example.org")
+	if n := add(line); n.Name != "West" {
+		t.Fatal(n.Name)
+	}
+	line.Set("name", "West")
+	line.Set("port", "12001")
+	if _, err := s.mutate(line); err == nil {
+		t.Fatal("duplicate node accepted")
+	}
+	line.Set("name", "Custom")
+	add(line)
+	a := add(values("op", "url", "url", "socks5://a.example.org:1080#A"))
+	b := add(values("op", "url", "url", "socks5://b.example.org:1080#B"))
+	check := func(want string) {
+		t.Helper()
+		db, err := load(s.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names string
+		for _, n := range db.Nodes.ordered() {
+			if n.Role == "exit" && n.Agent == "" {
+				names += n.Name
+			}
+		}
+		if names != want {
+			t.Fatalf("order %q, want %q", names, want)
+		}
+	}
+	check("AB")
+	add(url.Values{"op": {"order"}, "group": {"nodes"}, "id": {b.ID, a.ID}})
+	add(values("op", "url", "url", "socks5://c.example.org:1080#C"))
+	check("BAC")
+	add(values("op", "edit_url", "id", a.ID, "name", "D"))
+	check("BDC")
+}

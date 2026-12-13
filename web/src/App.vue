@@ -333,12 +333,30 @@ function agent(n?: Dict) {
     panel: n?.panel || location.origin,
   });
 }
-function line(n?: Dict) {
-  const a = n?.agent || tab.value;
+function defaultName(id: string) {
+  const base = find(id)?.name || "";
+  const used = new Set(nodes.value.map((n) => n.name));
+  if (!used.has(base)) return base;
+  for (let i = 2; ; i++) {
+    const suffix = ` · ${i}`;
+    const candidate =
+      Array.from(base)
+        .slice(0, 60 - suffix.length)
+        .join("") + suffix;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+function switchServer() {
+  const f = form.value;
+  if (!f.manualName || !f.name) f.name = defaultName(f.agent);
+  f.ip = ip(f.agent, f.family);
+}
+function line(n?: Dict, serverId = tab.value) {
+  const a = n?.agent || serverId;
   open("line", n ? "编辑节点" : "新建节点", {
     op: n ? "edit" : "line",
     id: n?.id,
-    name: n?.name || "",
+    name: n?.name ?? defaultName(a),
     agent: a,
     role: n?.dual ? "dual" : n?.role || "relay",
     kind: n?.kind || "vless",
@@ -346,7 +364,7 @@ function line(n?: Dict) {
     family: n?.ip?.includes(":") ? 6 : 4,
     port: n?.port || 443,
     method: n?.method || methods[1],
-    sni: n?.sni || presets[4],
+    sni: n?.sni ?? "",
     note: n?.note || "",
   });
 }
@@ -453,7 +471,7 @@ function drop(id: string, group: string) {
         >{{ label }}</a
       >
       <form @submit.prevent="logout">
-        <button>退出登录</button><small>v1.0.0</small>
+        <button>退出登录</button><small>v1.0.1</small>
       </form>
     </aside>
     <main>
@@ -672,6 +690,9 @@ function drop(id: string, group: string) {
                       </button>
                     </td>
                     <td>
+                      <button class="link" @click="line(undefined, n.id)">
+                        新增节点
+                      </button>
                       <button class="link" @click="inspect(n.id)">
                         查看配置</button
                       ><button
@@ -908,6 +929,7 @@ function drop(id: string, group: string) {
           "
           >名称<input
             v-model="form.name"
+            @input="form.manualName = true"
             maxlength="60"
             :required="mode !== 'url'"
         /></label>
@@ -930,7 +952,7 @@ function drop(id: string, group: string) {
             >服务器<select
               v-model="form.agent"
               :disabled="!!form.id"
-              @change="protocol"
+              @change="switchServer"
             >
               <option v-for="n in servers" :value="n.id">{{ n.name }}</option>
             </select></label
@@ -998,13 +1020,28 @@ function drop(id: string, group: string) {
               max="65535"
               required
               v-model="form.port" /></label
-          ><label v-if="form.kind === 'vless'"
-            >握手域名<input v-model="form.sni" list="hosts" required /><datalist
-              id="hosts"
-            >
-              <option v-for="h in presets">{{ h }}</option>
-            </datalist></label
-          >
+          ><template v-if="form.kind === 'vless'">
+            <label for="sni">REALITY 握手域名</label>
+            <div class="sniControls">
+              <input
+                id="sni"
+                v-model.trim="form.sni"
+                required
+                autocomplete="off"
+                placeholder="选择预置域名或手动输入"
+              />
+              <select
+                aria-label="预置域名"
+                :value="presets.includes(form.sni) ? form.sni : ''"
+                @change="form.sni = ($event.target as HTMLSelectElement).value"
+              >
+                <option value="">预置域名</option>
+                <option v-for="h in presets" :key="h" :value="h">
+                  {{ h }}
+                </option>
+              </select>
+            </div>
+          </template>
           <details v-if="form.id">
             <summary>高级 · 修改密钥</summary>
             <label class="check"
