@@ -24,9 +24,12 @@ docker stop sg-next >/dev/null
 mkdir -p /opt/singgather/{panel,postgres/socket}
 docker run --rm -v legacy-files:/legacy:ro -v /opt/singgather/panel:/dest sg sh -ec 'cp -a /legacy/. /dest/'
 echo PORT=18743 >/opt/singgather/panel/settings
-docker run -d --name sg-postgres --label sg.managed=postgres --network none -e POSTGRES_USER=sgcontrol -e POSTGRES_PASSWORD="$(openssl rand -hex 24)" -v /opt/singgather/postgres/socket:/var/run/postgresql postgres:17-alpine
-for i in $(seq 1 40); do docker exec sg-postgres pg_isready -U sgcontrol && break; sleep 1; done
-docker exec -i sg-postgres pg_restore -U sgcontrol --exit-on-error --no-owner -d sgcontrol < /tmp/sg-roundtrip.dump
+# Reuse the exact populated v1 PostgreSQL fixture. The bind mount exposes
+# only the existing Unix socket directory at the path the updater expects.
+docker rename pg sg-postgres
+mount --bind "$(docker volume inspect -f '{{.Mountpoint}}' sg-socket)" /opt/singgather/postgres/socket
+trap 'umount /opt/singgather/postgres/socket' EXIT
+docker exec sg-postgres pg_isready -U sgcontrol -d sgcontrol
 docker run -d --name sg-panel --network host --env-file /opt/singgather/panel/settings -v /opt/singgather/panel:/app/data -v /opt/singgather/postgres/socket:/sg-db:ro -e 'DATABASE_URL=host=/sg-db user=sgcontrol dbname=sgcontrol sslmode=disable' sg
 for i in $(seq 1 25); do curl -fsS http://127.0.0.1:18743/healthz && break; sleep 1; done
 curl -fsS http://127.0.0.1:18743/healthz

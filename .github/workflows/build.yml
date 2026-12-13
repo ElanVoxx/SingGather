@@ -49,7 +49,7 @@ jobs:
       - name: Test PostgreSQL, Go control plane and panel over isolated loopback
         run: |
           docker volume create sg-socket
-          docker run -d --name pg --network none -e POSTGRES_USER=sgcontrol -e POSTGRES_PASSWORD="$(openssl rand -hex 24)" -v sg-socket:/var/run/postgresql postgres:17-alpine
+          docker run -d --name pg --label sg.managed=postgres --network none -e POSTGRES_USER=sgcontrol -e POSTGRES_PASSWORD="$(openssl rand -hex 24)" -v sg-socket:/var/run/postgresql postgres:17-alpine
           for i in $(seq 1 40); do docker exec pg pg_isready -U sgcontrol && break; sleep 1; done
           docker run --rm -i --network none --cap-drop ALL -v "$PWD/dist:/tests:ro" -v sg-socket:/sg-db:ro -e 'DATABASE_URL=host=/sg-db user=sgcontrol dbname=sgcontrol sslmode=disable' -e SG_DISPOSABLE_TEST=yes sg python - < ci/smoke.py
           docker exec pg psql -U sgcontrol -c 'SELECT 1 FROM sg_state WHERE id=1'
@@ -103,7 +103,7 @@ jobs:
       - name: Exercise menu install, backup, restore, update and removal on runner
         run: |
           set -o pipefail
-          sudo env GITHUB_ACTIONS=true bash ci/installer.sh 2>&1 | tee /tmp/installer.log || { echo "::error::Installer test failed: $(tail -n 1 /tmp/installer.log)"; exit 1; }
+          sudo env GITHUB_ACTIONS=true bash ci/installer.sh 2>&1 | tee /tmp/installer.log || { echo "::error::Installer test failed: $(tail -n 5 /tmp/installer.log | tr '\n' ' ')"; exit 1; }
       - name: Verify release assets and prepare multi-arch archives
         run: |
           docker build --platform linux/arm64 --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f Dockerfile.release -t sg-v2-arm64 dist
