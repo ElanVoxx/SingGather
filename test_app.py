@@ -24,7 +24,7 @@ def line(**kwargs):
             name="entry",
             method=AES,
         ),
-        **kwargs
+        **kwargs,
     )
 
 
@@ -79,6 +79,82 @@ class Cases(unittest.TestCase):
         validate_config(cfg)
         self.assertEqual(cfg["inbounds"][-1]["listen"], "::")
         self.assertEqual(cfg["route"]["rules"][-1]["action"], "reject")
+
+    def test_two_reality_ports_over_http(self):
+        from contract import validate_config
+
+        panel.app.config.update(TESTING=True, SECRET_KEY="test")
+        client = panel.app.test_client()
+        with client.session_transaction() as session:
+            session.update(admin=True, csrf="test")
+        with tempfile.TemporaryDirectory() as d, patch.object(
+            panel, "store", Path(d) / "nodes.json"
+        ):
+            nodes = {"a": dict(role="agent", name="A")}
+            panel.change(
+                nodes, line(ip="2001:db8::1", port=51231, sni="addons.mozilla.org")
+            )
+            entry = list(nodes)[-1]
+            panel.change(
+                nodes,
+                dict(
+                    op="url",
+                    url=f"ss://2022-blake3-aes-256-gcm:{base64.b64encode(bytes(32)).decode()}@192.0.2.9:51231#exit",
+                ),
+            )
+            target = list(nodes)[-1]
+            panel.save(panel.store, nodes)
+            html = client.get("/?page=nodes").text
+            self.assertIn("新增中转", html)
+            self.assertIn("name=clone_port type=number", html)
+            self.assertNotIn("id=cloneFields hidden", html)
+
+            def submit(**changes):
+                data = dict(
+                    csrf="test",
+                    op="route",
+                    mode="clone",
+                    id=entry,
+                    target=target,
+                    clone_name="second",
+                    clone_ip="2001:db8::1",
+                    inherit="on",
+                    exit_host="192.0.2.9",
+                    exit_port="51231",
+                )
+                return client.post(
+                    "/?page=nodes",
+                    data=data | changes,
+                    headers={"Accept": "application/json"},
+                )
+
+            self.assertIn("新入口监听端口", submit().json["error"])
+            self.assertIn(
+                "分享 IP", submit(clone_port=51232, clone_ip="bad").json["error"]
+            )
+            self.assertEqual(submit(clone_port=51232).json, {"saved": True})
+            saved = panel.read()
+            self.assertEqual(saved[entry], nodes[entry])
+            cfg = config(saved, "a")
+            validate_config(cfg)
+            a, b = cfg["inbounds"]
+            self.assertEqual(
+                [(i["listen"], i["listen_port"]) for i in (a, b)],
+                [("::", 51231), ("::", 51232)],
+            )
+            self.assertEqual(a["users"], b["users"])
+            self.assertEqual(a["tls"], b["tls"])
+            self.assertNotEqual(a["tag"], b["tag"])
+            self.assertEqual(cfg["route"]["final"], "direct")
+            self.assertEqual(
+                [r["inbound"] for r in cfg["route"]["rules"] if r["action"] == "route"],
+                [[b["tag"]]],
+            )
+            self.assertEqual(cfg["outbounds"][1]["server_port"], 51231)
+            if shutil.which("sing-box"):
+                path = Path(d) / "two-ports.json"
+                path.write_text(json.dumps(cfg))
+                subprocess.run(["sing-box", "check", "-c", str(path)], check=True)
 
     def test_parallel_exit_mapping(self):
         from core import share_url

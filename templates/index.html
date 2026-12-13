@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SingboxGather · 控制台</title>
-<link rel="stylesheet" href="{{url_for('static',filename='app.css')}}">
+<link rel="stylesheet" href="{{url_for('static',filename='app.css',v=config.APP_VERSION)}}">
 </head><body>
 {% macro icon(i) %}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"><path d="{{ {'logs':'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5','overview':'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','servers':'M3 3h18v7H3z M3 14h18v7H3z M6 6.5h3 M6 17.5h3','nodes':'M9 3h6v6H9z M3 16h6v5H3z M15 16h6v5h-6z M12 9v4 M6 16v-3h12v3','pulse':'M2 12h5l3-8 4 16 3-8h5','exit':'M14 4h6v6 M20 4L10 14 M10 5H4v15h15v-6'}[i] }}"/></svg>{% endmacro %}
 {% macro action(op) %}
@@ -122,6 +122,7 @@
 {% set shown=n.share_ip|default(n.outbound.server) %}<td>{{'['~shown~']' if ':' in shown else shown}}:{{n.outbound.server_port}}</td>
 <td>{{nodes[n.target].name if n.target else '本机直出' if n.role=='relay' else '—'}}{% if n.target %}<div class=latency data-exit="{{route_key(n)}}" data-entry="{{n.agent}}">TCP · 等待采样</div>{% endif %}</td>
 <td>{% if n.role=='relay' %}
+{% if not n.target %}<button class=link data-ip="{{shown}}" data-name="{{n.name}}" data-port="{{n.inbound.listen_port}}" onclick="routeNode('{{id}}','{{n.agent}}','',this.dataset,true)">新增中转</button>{% endif %}
 <button class=link data-ip="{{shown}}" data-via="{{n.via.server if n.via else ''}}" data-via-port="{{n.via.server_port if n.via else ''}}" data-name="{{n.name}}" data-source="{{n.source|default('')}}" onclick="routeNode('{{id}}','{{n.agent}}','{{n.target}}',this.dataset)">{{'调整出口' if n.target else '设置出口'}}</button>{% endif %}
 <button class=link onclick="editNode(this)" data-name="{{n.name}}" data-note="{{n.note|default('')}}" data-role="{{n.role}}" data-type="{{n.outbound.type}}" data-ip="{{n.share_ip|default(n.outbound.server)}}" data-transport="{{n.outbound.server}}" data-port="{{n.outbound.server_port}}" data-method="{{n.outbound.method|default('')}}" data-sni="{{n.outbound.tls.server_name if n.outbound.type=='vless' else ''}}" data-dual="{{1 if n.dual else 0}}">编辑</button>
 {% if can_share %}
@@ -131,5 +132,5 @@
 {% include 'dialogs.html' %}
 <script type="application/json" id=coreData>{{[states,cores]|tojson}}</script>
 <script type="application/json" id=ipData>{{addresses|tojson}}</script></main>
-<script src="{{url_for('static',filename='app.js')}}" defer></script>
+<script src="{{url_for('static',filename='app.js',v=config.APP_VERSION)}}" defer></script>
 {% endif %}</body></html>

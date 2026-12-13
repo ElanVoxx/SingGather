@@ -166,49 +166,62 @@ function paintCores(states, cores) {
 }
 paintCores(...JSON.parse(byId('coreData').textContent));
 
-function routeNode(id, host, target, {source, name, ip, via, viaPort}) {
-  const f = byId('routeForm').elements;
+function routeNode(id, host, target, {source, name, ip, port, via, viaPort}, clone = false) {
+  const form = byId(clone ? 'cloneForm' : 'routeForm');
+  form.reset();
+  const f = form.elements, error = form.querySelector('[role=alert]');
+  error.hidden = true;
   f.id.value = id;
   for (const o of f.target.options) o.hidden = o.disabled = !!o.value && o.dataset.host === host;
   f.target.value = target;
-  byId('routeForm').action = '/?page=nodes#' + host;
-  byId('routeMode').hidden = !!target;
-  f.mode.value = 'replace';
+  form.action = '/?page=nodes#' + host;
+  let edited = false;
   const suggestName = () => {
-    if (f.clone_name.dataset.edited) return;
-    const label = f.target.value ? f.target.selectedOptions[0].dataset.name : '中转';
+    if (!clone || edited) return;
+    const label = f.target.selectedOptions[0]?.dataset.name || '中转';
     f.clone_name.value = name.slice(0,24) + ' → ' + label.slice(0,24) + (f.clone_port.value ? ' · ' + f.clone_port.value : '');
   };
-  f.clone_port.oninput = suggestName;
-  f.clone_ip.value = ip;
-  f.clone_port.value = '';
-  f.clone_name.oninput = () => {f.clone_name.dataset.edited = '1'};
-  delete f.clone_name.dataset.edited;
-  const updateMode = () => {
-    const clone = f.mode.value === 'clone';
-    byId('cloneFields').hidden = f.clone_name.disabled = f.clone_ip.disabled = f.clone_port.disabled = !clone;
-    f.target.required = clone;
-    f.target.options[0].textContent = clone ? '请选择落地节点' : '本机直出（不经其他出口）';
-  };
-  f.mode.onchange = updateMode;
-  updateMode();
+  if (clone) {
+    form.querySelector('[data-original]').textContent = `原直连：${name} · ${port}，保留不变`;
+    f.clone_ip.value = ip;
+    f.clone_name.oninput = () => {edited = true};
+    f.clone_port.setCustomValidity('');
+    f.clone_port.oninput = () => {
+      f.clone_port.setCustomValidity(Number(f.clone_port.value) === Number(port) ? '不能与原直连端口相同' : '');
+      suggestName();
+    };
+  }
   const fillSource = () => {
-    const opt = f.target.selectedOptions[0],
-      managed = !!opt?.dataset.host;
-    const active = !!f.target.value;
-    byId('exitFields').hidden = f.exit_host.disabled = f.exit_port.disabled = !active;
+    const opt = f.target.selectedOptions[0], managed = !!opt?.dataset.host;
+    form.querySelector('[data-exit-fields]').hidden = f.exit_host.disabled = f.exit_port.disabled = !f.target.value;
     f.exit_host.value = (f.target.value === target && via) || opt?.dataset.address || '';
     f.exit_port.value = (f.target.value === target && viaPort) || opt?.dataset.port || '';
     suggestName();
-    byId('sourceField').hidden = f.source.disabled = !managed;
-    f.source.value = managed ? ((f.target.value === target && source) || ips[host]?.[opt.dataset.family] || '') :
-      '';
+    form.querySelector('[data-source-field]').hidden = f.source.disabled = !managed;
+    f.source.value = managed ? ((f.target.value === target && source) || ips[host]?.[opt.dataset.family] || '') : '';
   };
   f.target.onchange = fillSource;
   fillSource();
-  byId('routeHint').textContent = [...f.target.options].some(o => o.value && !o.disabled) ? '' :
+  form.querySelector('[data-route-hint]').textContent = [...f.target.options].some(o => o.value && !o.disabled) ? '' :
     '请先在其他服务器上创建落地，或导入 URL。';
-  showBox('routeBox')
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const r = await fetch(form.action, {method:'POST',body:new URLSearchParams(new FormData(form)),headers:{Accept:'application/json'}});
+      if (r.status === 403 || r.redirected) throw Error('登录已过期，请刷新后重试');
+      const result = await r.json();
+      if (result.error) throw Error(result.error);
+      if (!result.saved) throw Error('保存失败，请刷新后核对节点');
+      await navigateTo(form.action, false);
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+    } finally {button.disabled = false;}
+  };
+  showBox(clone ? 'cloneBox' : 'routeBox');
 }
 
 function server(id = '', url = '') {
@@ -458,8 +471,7 @@ async function finishDrag(e) {
       if (select)
         for (const el of visible) select.append(select.querySelector(`option[value="${el.dataset.sort}"]`));
     }
-    if (group === 'nodes') {
-      const select = byId('routeForm').elements.target;
+    if (group === 'nodes') for (const select of document.querySelectorAll('form[data-route] select[name=target]')) {
       const opts = new Map([...select.options].map(o => [o.value, o]));
       const ordered = [...parent.children].map(row => opts.get(row.dataset.sort)).filter(Boolean);
       for (const o of ordered.sort((a,b) => Number(!a.dataset.host) - Number(!b.dataset.host))) select.append(o);

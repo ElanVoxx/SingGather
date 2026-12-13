@@ -34,7 +34,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="0.1.0-beta.7",
+    APP_VERSION="0.1.0-beta.8",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -478,10 +478,13 @@ def change(nodes, f):
             raise ValueError("服务器名称为空、过长或重复")
         nodes[id]["name"] = name
         return
+    inherit = None
     new_source = ""
     via = None
     if op == "route":
-        entry = nodes[f["id"]]
+        entry = nodes.get(f.get("id"))
+        if not entry or "target" not in f or (f["target"] and f["target"] not in nodes):
+            raise ValueError("入口或落地节点不存在，请刷新后重新选择")
         target = f["target"]
         if entry["role"] != "relay" or (
             target
@@ -527,6 +530,12 @@ def change(nodes, f):
             if not source and "mode" in f:
                 raise ValueError("请填写入口服务器实际出口 IP")
             source = source or entry["outbound"]["server"]
+            try:
+                ip_address(source)
+            except ValueError:
+                raise ValueError(
+                    "入口实际出口 IP 格式错误，请填写单个 IP，不含端口"
+                ) from None
             if not source_for(dict(entry, source=source), dest):
                 raise ValueError("请填写与落地同地址族的入口服务器实际出口 IP")
         else:
@@ -539,14 +548,22 @@ def change(nodes, f):
             return
         if mode != "clone" or entry.get("target") or not target:
             raise ValueError("请从直连节点选择一个落地来新增中转")
-        # Use normal creation so credentials and port validation are independent.
+        raw_port = str(f.get("clone_port", "")).strip()
+        if not re.fullmatch(r"[0-9]{1,5}", raw_port) or not 1 <= int(raw_port) <= 65535:
+            raise ValueError(
+                "请填写新入口监听端口（1–65535），不要填写落地端口或 IP:端口"
+            )
+        if int(raw_port) == entry["inbound"]["listen_port"]:
+            raise ValueError("新入口监听端口不能与原直连相同")
+        if f.get("inherit") == "on":
+            inherit = entry
         inbound = entry["inbound"]
         op = "line"
         new_source = source
         f = dict(
             op=op,
-            name=f["clone_name"],
-            port=f["clone_port"],
+            name=f.get("clone_name", ""),
+            port=raw_port,
             agent=entry["agent"],
             role="relay",
             target=target,
@@ -629,8 +646,11 @@ def change(nodes, f):
     ):
         raise ValueError("只能选择其他服务器的落地")
     # Share links, transport endpoints and the listener family are separate.
-    share_ip = str(ip_address(f["ip"]))
-    public = ip_address(share_ip)
+    try:
+        public = ip_address(f["ip"].strip())
+    except ValueError:
+        raise ValueError("分享 IP 格式错误，请填写单个 IP，不带方括号或端口") from None
+    share_ip = str(public)
     if (
         public.is_unspecified
         or public.is_multicast
@@ -649,7 +669,7 @@ def change(nodes, f):
         endpoint_ip = f.get("transport_ip", "").strip() or endpoint_ip
     if ip_address(endpoint_ip).version != public.version:
         raise ValueError("分享 IP 与监听地址族不一致，请检查 IPv4 / IPv6 设置")
-    i, o = build(dict(f, ip=endpoint_ip), previous)
+    i, o = build(dict(f, ip=endpoint_ip), previous or inherit)
     if previous:
         edit_credentials(i, o, f)
         if f["role"] == "exit" and any(
@@ -894,6 +914,10 @@ def index():
         if page not in ("overview", "servers", "nodes", "logs"):
             abort(404)
         command = error = None
+        route_json = (
+            f.get("op") == "route"
+            and request.headers.get("Accept") == "application/json"
+        )
         if request.method == "POST":
             try:
                 nodes = read()
@@ -909,6 +933,8 @@ def index():
                     )
                     if ident in status:
                         status[ident] = (status[ident][0], "待下发", status[ident][2])
+                if route_json:
+                    return dict(saved=True)
                 if not key:
                     return redirect("/?page=" + page)
                 code = secrets.token_urlsafe(32)
@@ -921,6 +947,17 @@ def index():
                     if type(e) is ValueError and not str(e).isascii()
                     else "参数错误，请检查链接、地址和选项"
                 )
+                if route_json:
+                    return (
+                        dict(
+                            error=(
+                                error
+                                if not isinstance(e, KeyError)
+                                else "节点或表单字段已变更，请刷新页面后重试"
+                            )
+                        ),
+                        400,
+                    )
         nodes = snapshot()
         states, seen = server_states(nodes)
         current_cores = cores.copy()

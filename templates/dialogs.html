@@ -37,21 +37,30 @@
 </dialog>
 {% endif %}
 {% if page=='nodes' %}
-<dialog id=routeBox>{{close()}}
-<h2>设置出口</h2><p class=muted>由 sing-box 将此入站路由到所选出口，不做端口转发。选择本机直出可解除中转。</p>
-<form method=post id=routeForm>{{action('route')}}
-<input type=hidden name=id>
-<label id=routeMode>操作<select name=mode><option value=replace>修改当前节点出口</option><option value=clone>保留直连，新增中转节点</option></select></label>
-<div id=cloneFields hidden>新节点名称<input name=clone_name maxlength=60 required disabled><div class=fields><label>新节点分享 IP<input name=clone_ip required disabled></label><label>新节点监听端口<input name=clone_port type=number min=1 max=65535 required disabled></label></div><small>沿用入口服务器和协议，生成独立密钥。原直连节点不变。</small></div>
-出口<select name=target>
-<option value="">本机直出（不经其他出口）</option>{% for id in exit_ids %}{% set n=nodes[id] %}
+{% for clone in [true,false] %}
+<dialog id="{{'cloneBox' if clone else 'routeBox'}}">{{close()}}
+<h2>{{'新增中转 · 保留直连' if clone else '设置出口'}}</h2>
+<form method=post data-route id="{{'cloneForm' if clone else 'routeForm'}}">{{action('route')}}
+<input type=hidden name=id><input type=hidden name=mode value="{{'clone' if clone else 'replace'}}">
+{% if clone %}
+<small data-original></small>
+<label>新入口监听端口<input name=clone_port type=number min=1 max=65535 required autofocus placeholder="请输入未占用的端口"></label>
+<label>新节点名称<input name=clone_name maxlength=60 required></label>
+<label>新节点分享 IP<input name=clone_ip required></label>
+<label class=check><input type=checkbox name=inherit value=on checked> 复制原节点的认证信息和密钥</label>
+<small>取消勾选则生成独立密钥。保存后两个节点可分别编辑。</small>
+{% else %}<small>只修改当前入口的路由，不增加端口。选择本机直出可解除中转。</small>{% endif %}
+落地节点<select name=target {% if clone %}required{% endif %}>
+<option value="">{{'请选择落地节点' if clone else '本机直出（不经其他出口）'}}</option>{% for id in exit_ids %}{% set n=nodes[id] %}
 <option value="{{id}}" data-host="{{n.agent|default('')}}" data-name="{{n.name}}" data-address="{{n.outbound.server}}" data-port="{{n.outbound.server_port}}" data-family="{{'ipv6' if ':' in n.outbound.server else 'ipv4'}}">{{n.name}} · {{nodes[n.agent].name if n.agent else 'URL'}} · {{'落地（可直连）' if n.dual else '落地'}}</option>{% endfor %}</select>
-<div id=exitFields hidden><div class=fields><label>落地 IP / 原域名<input name=exit_host required disabled></label><label>落地连接端口<input name=exit_port type=number min=1 max=65535 required disabled></label></div><small>默认跟随所选落地。修改仅作用于本线路，适用于 NAT 映射，不会修改落地监听。</small></div>
-<label hidden id=sourceField>入口 VPS 实际出口 IP
-<input name=source required disabled placeholder="默认使用 Agent 上报地址，可手填"><small>自建落地仅允许来自绑定入口 IP 的连接。多 IP 或 NAT 主机请填写落地看到的源 IP。绑定期间不允许直连。</small></label><small id=routeHint></small>
-<button>保存路由</button>
+<div data-exit-fields hidden><div class=fields><label>落地 IP / 原域名<input name=exit_host required disabled></label><label>落地连接端口<input name=exit_port type=number min=1 max=65535 required disabled></label></div><small>默认跟随所选落地。修改仅作用于本线路，适用于 NAT 映射，不会修改落地监听。</small></div>
+<label hidden data-source-field>入口 VPS 实际出口 IP
+<input name=source required disabled placeholder="默认使用 Agent 上报地址，可手填"><small>自建落地仅允许来自绑定入口 IP 的连接。多 IP 或 NAT 主机请填写落地看到的源 IP。绑定期间不允许直连。</small></label><small data-route-hint></small>
+<p class=error role=alert hidden></p>
+<button>{{'创建中转节点' if clone else '保存路由'}}</button>
 </form>
 </dialog>
+{% endfor %}
 {% endif %}
 {% if page in ('servers','overview') %}
 <dialog id=serverBox>{{close()}}
