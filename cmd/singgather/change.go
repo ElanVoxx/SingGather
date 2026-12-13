@@ -156,6 +156,10 @@ func (s *State) change(f url.Values, port int) (string, error) {
 		if n.Agent != "" || n.Role != "exit" {
 			return "", bad
 		}
+		n.DirectURL = f.Get("direct_url") == "on"
+		if n.DirectURL && len(ns.bindings(n.ID)) > 0 {
+			return "", errors.New("请先解除该 URL 节点的出口绑定，再切换为直连")
+		}
 		if raw := f.Get("url"); raw != "" || op == "url" {
 			o, label, err := external(raw)
 			if err != nil {
@@ -185,7 +189,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 		var via M
 		src := ""
 		if target != "" {
-			if d == nil || d.Role != "exit" || d.Agent == n.Agent {
+			if d == nil || d.DirectURL || d.Role != "exit" || d.Agent == n.Agent {
 				return "", bad
 			}
 			if f.Has("exit_host") || f.Has("exit_port") {

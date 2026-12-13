@@ -132,23 +132,31 @@ func (s *server) status(full bool) M {
 		if n.Role == "agent" {
 			states[id] = "离线"
 			if rep != nil {
-				age := int(time.Since(rep.At).Seconds())
-				seen[id] = age
-				cores[id] = rep.Core
-				ips[id] = rep.IPs
-				latency[id] = rep.Latency
-				if age <= max(45, 2*rep.Interval+10) {
-					states[id] = rep.Status
+				history := make(map[string][][2]int64, len(rep.Latency))
+				for k, points := range rep.Latency {
+					if tail := recent(points, time.Now().Unix()); len(tail) > 0 {
+						history[k] = tail
+					}
+				}
+				latency[id] = history
+				if !rep.At.IsZero() {
+					age := int(time.Since(rep.At).Seconds())
+					seen[id] = age
+					cores[id] = rep.Core
+					ips[id] = rep.IPs
+					if age <= max(45, 2*rep.Interval+10) {
+						states[id] = rep.Status
+					}
 				}
 			}
 		}
 		if !full {
 			continue
 		}
-		item := M{"id": id, "name": n.Name, "role": n.Role, "agent": n.Agent, "strategy": n.Strategy, "panel": n.Panel, "note": n.Note, "dual": n.Dual, "target": n.Target, "via": n.Via, "source": n.Source, "key": n.key(), "ip": n.ip(), "kind": n.Out["type"], "port": n.Out["server_port"], "server": n.Out["server"], "method": n.Out["method"], "sni": str(sub(n.Out, "tls"), "server_name")}
+		item := M{"direct_url": n.DirectURL, "id": id, "name": n.Name, "role": n.Role, "agent": n.Agent, "strategy": n.Strategy, "panel": n.Panel, "note": n.Note, "dual": n.Dual, "target": n.Target, "via": n.Via, "source": n.Source, "key": n.key(), "ip": n.ip(), "kind": n.Out["type"], "port": n.Out["server_port"], "server": n.Out["server"], "method": n.Out["method"], "sni": str(sub(n.Out, "tls"), "server_name")}
 		bound := n.Role == "exit" && len(s.Nodes.bindings(id)) > 0
 		item["bound"] = bound
-		if n.Role == "relay" || n.Dual && !bound {
+		if n.Role == "relay" || (n.DirectURL || n.Dual) && !bound {
 			item["link"] = n.share()
 		}
 		list = append(list, item)
@@ -188,6 +196,7 @@ func (s *server) mutate(f url.Values) (M, error) {
 			delete(s.tickets, k)
 			continue
 		}
+		r.track(s.desired(a, 3))
 		if r.Rev != s.desired(a, 3).Rev || f.Get("id") == k && (f.Get("op") == "control" || f.Get("op") == "retry") {
 			r.Status = "待下发"
 		}
@@ -201,7 +210,7 @@ func (s *server) mutate(f url.Values) (M, error) {
 	if id != "" {
 		code := randomKey()
 		s.tickets[id] = ticket{hash(code), time.Now().Add(10 * time.Minute)}
-		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.5/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, next.Nodes.get(id).Panel, code)
+		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.6/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, next.Nodes.get(id).Panel, code)
 	}
 	return out, nil
 }

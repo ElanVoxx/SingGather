@@ -38,6 +38,7 @@ func openDB(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;
+ CREATE TABLE IF NOT EXISTS chart_cache (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL, prefs TEXT NOT NULL, password TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, position INTEGER NOT NULL, body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS rules (name TEXT PRIMARY KEY, body TEXT NOT NULL);`)
@@ -47,7 +48,8 @@ func openDB(path string) (*sql.DB, error) {
 	}
 	return db, nil
 }
-func (s State) save(db *sql.DB) error {
+func (s State) save(db *sql.DB) error { return s.persist(db, false) }
+func (s State) persist(db *sql.DB, resetCharts bool) error {
 	if err := s.Nodes.valid(); err != nil {
 		return err
 	}
@@ -59,6 +61,11 @@ func (s State) save(db *sql.DB) error {
 		return e
 	}
 	defer tx.Rollback()
+	if resetCharts {
+		if _, e = tx.Exec("DELETE FROM chart_cache"); e != nil {
+			return e
+		}
+	}
 	p, _ := json.Marshal(s.Prefs)
 	if _, e = tx.Exec(`INSERT INTO settings VALUES(1,2,?,?) ON CONFLICT(id) DO UPDATE SET prefs=excluded.prefs,password=excluded.password`, string(p), s.Password); e != nil {
 		return e

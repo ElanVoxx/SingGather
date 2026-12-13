@@ -1,6 +1,6 @@
 """Isolated container test; no network outside the disposable CI stack."""
 
-import json, time, urllib.request, urllib.parse, urllib.error, http.cookiejar
+import os, json, time, urllib.request, urllib.parse, urllib.error, http.cookiejar
 
 base = "http://127.0.0.1:8090"
 # This Docker test has only an isolated loopback socket, without the HTTPS proxy.
@@ -46,6 +46,11 @@ assert b"SingGather" in request("/")
 csrf = api("session")["csrf"]
 key = api("login", dict(csrf=csrf, password="test-demo-only"))["csrf"]
 state = api("panel")
+if os.getenv("SG_RESTARTED"):
+    assert len(api("hardware")["history"]) >= 2
+    assert any(n["id"] == "local" for n in state["nodes"])
+    print("PASS saved chart history after restart")
+    raise SystemExit(0)
 assert not state["nodes"]
 assert state["prefs"]["secure"]
 wait(lambda: len(api("hardware").get("history") or []) >= 2)

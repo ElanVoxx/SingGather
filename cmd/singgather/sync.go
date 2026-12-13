@@ -182,7 +182,7 @@ func (s *server) heartbeat(key string, f url.Values) ([]byte, int) {
 	b, _ := json.Marshal(d)
 	return b, 0
 }
-func (r *report) sample(d Desired, f url.Values) {
+func (r *report) track(d Desired) {
 	ends := map[string]string{}
 	for _, o := range d.Config["outbounds"].([]M) {
 		if k, ok := strings.CutPrefix(str(o, "tag"), "exit-"); ok {
@@ -195,16 +195,22 @@ func (r *report) sample(d Desired, f url.Values) {
 		}
 	}
 	r.Endpoints = ends
+}
+func (r *report) sample(d Desired, f url.Values) {
 	k := f.Get("probe_target")
+	if k == "" {
+		return
+	}
+	r.track(d)
 	ms, e := strconv.ParseInt(f.Get("probe_ms"), 10, 32)
-	if ends[k] == "" || e != nil || ms < -1 || ms > 10000 {
+	if r.Endpoints[k] == "" || e != nil || ms < -1 || ms > 10000 {
 		return
 	}
 	now := time.Now().Unix()
 	points := r.Latency[k]
 	if len(points) == 0 || now-points[len(points)-1][0] >= 240 {
 		points = append(points, [2]int64{now, ms})
-		r.Latency[k] = points[max(0, len(points)-24):]
+		r.Latency[k] = recent(points, now)
 	}
 }
 func (s *server) syncHTTP(w http.ResponseWriter, r *http.Request) {

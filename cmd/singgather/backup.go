@@ -217,7 +217,7 @@ func (s *server) backupAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		next := State{Nodes: p.Nodes, Rules: p.Rules, Prefs: p.Prefs, Password: s.Password}
-		if e := next.save(s.db); e != nil {
+		if e := next.persist(s.db, true); e != nil {
 			fail(w, 500, "恢复失败，原数据未更改")
 			return
 		}

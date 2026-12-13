@@ -25,24 +25,25 @@ import (
 
 type M = map[string]any
 type Node struct {
-	ID       string `json:"id"`
-	Role     string `json:"role"`
-	Name     string `json:"name"`
-	Note     string `json:"note,omitempty"`
-	Panel    string `json:"panel,omitempty"`
-	Hash     string `json:"hash,omitempty"`
-	Agent    string `json:"agent,omitempty"`
-	Target   string `json:"target,omitempty"`
-	In       M      `json:"inbound,omitempty"`
-	Out      M      `json:"outbound,omitempty"`
-	Via      M      `json:"via,omitempty"`
-	Source   string `json:"source,omitempty"`
-	IP       string `json:"share_ip,omitempty"`
-	Strategy string `json:"strategy,omitempty"`
-	Dual     bool   `json:"dual,omitempty"`
-	Paused   bool   `json:"paused,omitempty"`
-	Gen      int    `json:"generation,omitempty"`
-	Rank     *int   `json:"rank,omitempty"`
+	DirectURL bool   `json:"direct_url,omitempty"`
+	ID        string `json:"id"`
+	Role      string `json:"role"`
+	Name      string `json:"name"`
+	Note      string `json:"note,omitempty"`
+	Panel     string `json:"panel,omitempty"`
+	Hash      string `json:"hash,omitempty"`
+	Agent     string `json:"agent,omitempty"`
+	Target    string `json:"target,omitempty"`
+	In        M      `json:"inbound,omitempty"`
+	Out       M      `json:"outbound,omitempty"`
+	Via       M      `json:"via,omitempty"`
+	Source    string `json:"source,omitempty"`
+	IP        string `json:"share_ip,omitempty"`
+	Strategy  string `json:"strategy,omitempty"`
+	Dual      bool   `json:"dual,omitempty"`
+	Paused    bool   `json:"paused,omitempty"`
+	Gen       int    `json:"generation,omitempty"`
+	Rank      *int   `json:"rank,omitempty"`
 }
 type Nodes []*Node
 
@@ -117,6 +118,13 @@ func (n *Node) share() string {
 	o := n.Out
 	host := net.JoinHostPort(n.ip(), fmt.Sprint(o["server_port"]))
 	label := "#" + strings.ReplaceAll(url.QueryEscape(n.Name), "+", "%20")
+	if o["type"] == "socks" {
+		auth := ""
+		if user, pwd := str(o, "username"), str(o, "password"); user != "" || pwd != "" {
+			auth = url.UserPassword(user, pwd).String() + "@"
+		}
+		return "socks5://" + auth + host + label
+	}
 	if o["type"] == "shadowsocks" {
 		return fmt.Sprintf("ss://%s:%s@%s%s", o["method"], o["password"], host, label)
 	}
@@ -215,7 +223,7 @@ func (ns Nodes) config(a *Node, wildcard, resolver bool) (Desired, error) {
 			continue
 		}
 		d := ns.get(n.Target)
-		if d == nil || d.Role != "exit" || d.Agent == a.ID || n.Role != "relay" || d.Out == nil {
+		if d == nil || d.DirectURL || d.Role != "exit" || d.Agent == a.ID || n.Role != "relay" || d.Out == nil {
 			return Desired{}, errors.New("无效出口")
 		}
 		key := "exit-" + n.key()
@@ -390,6 +398,9 @@ func (ns Nodes) valid() error {
 	for _, n := range ns {
 		if n == nil || n.ID == "" || ids[n.ID] || n.Name == "" || utf8.RuneCountInString(n.Name) > 60 || utf8.RuneCountInString(n.Note) > 200 {
 			return errors.New("节点记录无效")
+		}
+		if n.DirectURL && (n.Role != "exit" || n.Agent != "" || n.Dual || n.Out == nil || (n.Out["type"] != "socks" && n.Out["type"] != ss)) {
+			return errors.New("无效的直连 URL 节点")
 		}
 		ids[n.ID] = true
 	}

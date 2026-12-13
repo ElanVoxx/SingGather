@@ -17,7 +17,7 @@ var meter struct {
 	sync.Mutex
 	t                 time.Time
 	cpu, idle, rx, tx int64
-	history           [][2]int64
+	history           [][3]int64
 	last              M
 }
 
@@ -26,7 +26,10 @@ func text(path string) string {
 	return strings.TrimSpace(string(b))
 }
 func integer(v string) int64 { i, _ := strconv.ParseInt(v, 10, 64); return i }
-func sampleHardware(ctx context.Context) {
+func (s *server) sampleHardware(ctx context.Context) {
+	defer s.saveCharts()
+	checkpoint := time.NewTicker(time.Minute)
+	defer checkpoint.Stop()
 	hardware()
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
@@ -36,6 +39,8 @@ func sampleHardware(ctx context.Context) {
 			return
 		case <-ticker.C:
 			hardware()
+		case <-checkpoint.C:
+			s.saveCharts()
 		}
 	}
 }
@@ -98,12 +103,13 @@ func hardware() M {
 	if !meter.t.IsZero() {
 		x, y := max(0, int64(float64(rx-meter.rx)/dt)), max(0, int64(float64(tx-meter.tx)/dt))
 		m["rx"], m["tx"] = x, y
-		meter.history = append(meter.history, [2]int64{x, y})
+		meter.history = append(meter.history, [3]int64{x, y, time.Now().Unix()})
 		if len(meter.history) > 60 {
 			meter.history = meter.history[1:]
 		}
 	}
 	meter.rx, meter.tx, meter.t = rx, tx, time.Now()
+	meter.history = networkTail(meter.history, time.Now().Unix())
 	m["history"] = slices.Clone(meter.history)
 	meter.last = m
 	return m

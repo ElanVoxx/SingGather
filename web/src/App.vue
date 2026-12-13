@@ -79,7 +79,9 @@ const visible = computed(() =>
 );
 const exits = computed(() =>
   nodes.value
-    .filter((n) => n.role === "exit" && n.agent !== form.value.agent)
+    .filter(
+      (n) => n.role === "exit" && !n.direct_url && n.agent !== form.value.agent,
+    )
     .sort((a, b) => Number(!a.agent) - Number(!b.agent)),
 );
 const logs = computed(() =>
@@ -98,10 +100,14 @@ const stats = computed(() => [
   ],
   [
     "直连 / 中转",
-    nodes.value.filter((n) => n.role === "relay").length,
+    nodes.value.filter((n) => n.role === "relay" || n.direct_url).length,
     "nodes",
   ],
-  ["落地节点", nodes.value.filter((n) => n.role === "exit").length, "nodes"],
+  [
+    "落地节点",
+    nodes.value.filter((n) => n.role === "exit" && !n.direct_url).length,
+    "nodes",
+  ],
 ]);
 function pct(a: number, b: number) {
   return b ? Math.round((a * 100) / b) : 0;
@@ -131,18 +137,25 @@ function delay(n: Dict) {
           ? "连接失败"
           : a[1] + " ms";
 }
-function plot(series: number[][], col: number, scale?: number) {
-  const vals = series.map((p) => p[col]);
-  const maxV = scale ?? Math.max(1, ...vals),
-    minV = Math.min(...vals, 0);
-  return vals
-    .map(
-      (v, i) =>
-        `${(100 * i) / Math.max(1, vals.length - 1)},${95 - (90 * (v - minV)) / (maxV - minV)}`,
-    )
-    .join(" ");
-}
-const netMax = computed(() => Math.max(1, ...(hw.value.history || []).flat()));
+// Rate samples are [rx, tx, unixSeconds]. Leave downtime as a gap, not a line.
+const historyPaths = computed(() => {
+  const points: number[][] = hw.value.history || [];
+  const max = Math.max(1, ...points.map(([rx, tx]) => Math.max(rx, tx)));
+  const end = points.at(-1)?.[2];
+  const span = end == null ? 1 : Math.max(1, end - points[0][2]);
+  return [0, 1].map((col) =>
+    points
+      .map((point, i) => {
+        const x =
+          end == null
+            ? (100 * i) / Math.max(1, points.length - 1)
+            : 100 - ((end - point[2]) * 100) / span;
+        const cmd = !i || point[2] - points[i - 1][2] > 7 ? "M" : "L";
+        return `${cmd}${x} ${95 - (90 * point[col]) / max}`;
+      })
+      .join(" "),
+  );
+});
 function decodePage() {
   settingsResult.value = undefined;
   const u = new URL(location.href);
@@ -481,12 +494,14 @@ function protocol() {
   f.method = f.role === "relay" ? methods[1] : methods[0];
 }
 function imported(n?: Dict) {
-  open("url", n ? "编辑 URL 落地" : "导入 URL 落地", {
+  open("url", n ? "编辑 URL 节点" : "导入 URL 节点", {
     id: n?.id,
     op: n ? "edit_url" : "url",
     name: n?.name || "",
     note: n?.note || "",
     url: "",
+    direct_url: n?.direct_url ?? false,
+    bound: !!n?.bound,
   });
 }
 function route(n: Dict, clone = false) {
@@ -588,7 +603,7 @@ function sortRows(ids: string[]) {
         >{{ label }}</a
       >
       <form @submit.prevent="logout">
-        <button>退出登录</button><small>v1.0.5</small>
+        <button>退出登录</button><small>v1.0.6</small>
       </form>
     </aside>
     <main>
@@ -679,10 +694,10 @@ function sortRows(ids: string[]) {
                 stroke="#e2e8f0"
                 vector-effect="non-scaling-stroke"
               />
-              <polyline
+              <path
                 v-for="i in [0, 1]"
                 :key="i"
-                :points="plot(hw.history, i, netMax)"
+                :d="historyPaths[i]"
                 :stroke="i ? '#13a17b' : '#245cf0'"
                 fill="none"
                 stroke-width="2"
@@ -858,13 +873,15 @@ function sortRows(ids: string[]) {
                   <template v-else
                     ><td>
                       <span class="badge">{{
-                        n.role === "exit"
-                          ? n.dual
-                            ? "落地（可直连）"
-                            : "落地"
-                          : n.target
-                            ? "中转"
-                            : "直连"
+                        n.direct_url
+                          ? "直连 URL"
+                          : n.role === "exit"
+                            ? n.dual
+                              ? "落地（可直连）"
+                              : "落地"
+                            : n.target
+                              ? "中转"
+                              : "直连"
                       }}</span
                       ><small v-if="n.bound"> 已绑定 · 仅出口</small>
                     </td>
@@ -936,9 +953,7 @@ function sortRows(ids: string[]) {
           </div>
           <small
             >所有服务器合计仅在内存保留最近
-            {{
-              panel.eventLimit
-            }}
+            {{ panel.eventLimit }}
             条，超出后自动移除最早的记录，不按天清理。面板重启或恢复备份后清空。</small
           >
           <div class="logTools">
@@ -1141,7 +1156,7 @@ function sortRows(ids: string[]) {
           </select></label
         >
         <label v-if="mode === 'url'"
-          >URL 落地<input
+          >节点链接<input
             v-model="form.url"
             :required="!form.id"
             placeholder="ss:// 或 socks5://，编辑留空则保留原配置"
@@ -1247,6 +1262,20 @@ function sortRows(ids: string[]) {
         <label v-if="mode === 'line' || mode === 'url'"
           >备注<input maxlength="200" v-model="form.note"
         /></label>
+        <template v-if="mode === 'url'">
+          <label class="check"
+            ><input
+              v-model="form.direct_url"
+              type="checkbox"
+              :disabled="form.bound"
+            />可直连 URL 节点</label
+          >
+          <small>{{
+            form.bound
+              ? "已作为出口使用，请先解除绑定。"
+              : "勾选后可查看和复制配置，不再出现在中转出口列表中。"
+          }}</small>
+        </template>
         <template v-if="mode === 'route'"
           ><template v-if="form.mode === 'clone'"
             ><label
@@ -1310,6 +1339,7 @@ function sortRows(ids: string[]) {
           ><label
             >域名、IP 或 CIDR · 每行一条<textarea
               v-model="form.domains"
+              placeholder="example.org&#10;192.0.2.8&#10;198.51.100.0/24&#10;2001:db8::/48"
               required
               maxlength="10000"
             ></textarea>
