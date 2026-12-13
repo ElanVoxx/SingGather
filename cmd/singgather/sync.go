@@ -28,6 +28,7 @@ type report struct {
 	Interval                   int
 	State, Reason, Rev, Status string
 	Core, IPs, Confirmed       M
+	confirmedConfig            Desired
 	Latency                    map[string][][2]int64
 	Endpoints                  map[string]string
 }
@@ -138,6 +139,7 @@ func (s *server) heartbeat(key string, f url.Values) ([]byte, int) {
 	if rep.Rev == d.Rev && (rep.State == "running" || rep.State == "paused") {
 		if str(rep.Confirmed, "rev") != d.Rev {
 			rep.Confirmed = masked(d)
+			rep.confirmedConfig = d
 		}
 	}
 	if f.Get("error") != "" && (f.Get("failed_rev") == "" || f.Get("failed_rev") == d.Rev && f.Get("failed_generation") == strconv.Itoa(d.Generation)) {

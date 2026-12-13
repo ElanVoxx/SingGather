@@ -29,7 +29,7 @@ type State struct {
 }
 
 func blank() State {
-	return State{Nodes: Nodes{}, Prefs: Prefs{8, 5, 30, true, false}, Rules: map[string]Rule{}}
+	return State{Nodes: Nodes{}, Prefs: Prefs{8, 5, 30, true, true}, Rules: map[string]Rule{}}
 }
 func openDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path)

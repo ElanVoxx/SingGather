@@ -107,6 +107,9 @@ func TestAccess(t *testing.T) {
 		t.Fatal(w.Body)
 	}
 	cookie := w.Result().Cookies()[0]
+	if !cookie.Secure || !cookie.HttpOnly {
+		t.Fatal("cookie protections missing")
+	}
 	if call("/api/change", values("op", "local"), cookie).Code != 403 {
 		t.Fatal("csrf")
 	}
@@ -281,4 +284,91 @@ func TestDefaultNodeNameAndImportedOrder(t *testing.T) {
 	check("BAC")
 	add(values("op", "edit_url", "id", a.ID, "name", "D"))
 	check("BDC")
+}
+
+func TestAppendServers(t *testing.T) {
+	s := testServer(t)
+	add := func(f url.Values) string {
+		t.Helper()
+		if _, e := s.mutate(f); e != nil {
+			t.Fatal(e)
+		}
+		return s.Nodes[len(s.Nodes)-1].ID
+	}
+	a := add(values("op", "agent", "name", "A", "panel", "https://panel.example.org"))
+	b := add(values("op", "agent", "name", "B", "panel", "https://panel.example.org"))
+	if s.Nodes.ordered()[0].ID != a {
+		t.Fatal("new server prepended")
+	}
+	add(url.Values{"op": {"order"}, "group": {"servers"}, "id": {b, a}})
+	add(values("op", "local"))
+	c := add(values("op", "agent", "name", "C", "panel", "https://panel.example.org"))
+	saved, e := load(s.db)
+	if e != nil {
+		t.Fatal(e)
+	}
+	order := saved.Nodes.ordered()
+	for i, id := range []string{b, a, "local", c} {
+		if order[i].ID != id {
+			t.Fatal("order after reload", i)
+		}
+	}
+}
+func TestConfigCopies(t *testing.T) {
+	s := testServer(t)
+	if !s.Prefs.Secure {
+		t.Fatal("new install must use secure cookies")
+	}
+	if _, e := s.mutate(values("op", "local")); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.mutate(values("op", "line", "agent", "local", "role", "exit", "name", "test", "ip", "192.0.2.1", "port", "12001", "kind", "shadowsocks")); e != nil {
+		t.Fatal(e)
+	}
+	s.sessions["test"] = session{csrf: "test", since: time.Now(), admin: true}
+	handler := s.handler()
+	call := func(f url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		method := "GET"
+		if f != nil {
+			method = "POST"
+		}
+		req := httptest.NewRequest(method, "/api/config/local", strings.NewReader(f.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: "sg_session", Value: "test"})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	d := s.desired(s.Nodes[0], 3)
+	s.heartbeat("local", values("rev", d.Rev, "core_state", "running", "wildcard_listen", "1", "direct_resolver", "1", "applied_generation", "0"))
+	secret := str(d.Config["inbounds"].([]M)[0], "password")
+	w := call(nil)
+	if secret == "" || w.Code != 200 || strings.Contains(w.Body.String(), secret) || !strings.Contains(w.Body.String(), "***") {
+		t.Fatal("expected redacted preview")
+	}
+	f := values("csrf", "test", "view", "current", "rev", d.Rev, "password", "bad")
+	if call(f).Code != 403 {
+		t.Fatal("expected password check")
+	}
+	f.Set("password", "test-password")
+	if _, e := s.mutate(values("op", "strategy", "id", "local", "strategy", "prefer_ipv6")); e != nil {
+		t.Fatal(e)
+	}
+	w = call(f)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), secret) || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("expected confirmed configuration")
+	}
+	f.Set("view", "target")
+	if call(f).Code != 409 {
+		t.Fatal("stale copy")
+	}
+	f.Set("rev", s.desired(s.Nodes[0], 3).Rev)
+	if call(f).Code != 200 {
+		t.Fatal("target copy")
+	}
+	f.Del("csrf")
+	if call(f).Code != 403 {
+		t.Fatal("csrf")
+	}
 }

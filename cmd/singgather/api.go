@@ -85,7 +85,7 @@ func (s *server) session(w http.ResponseWriter, r *http.Request, create bool) (s
 func (s *server) cookie(w http.ResponseWriter, id string) {
 	http.SetCookie(w, &http.Cookie{Name: "sg_session", Value: id, HttpOnly: true, Secure: s.Prefs.Secure, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: s.Prefs.Hours * 3600})
 }
-func (s *server) login(w http.ResponseWriter, r *http.Request, key string) {
+func (s *server) confirmPassword(w http.ResponseWriter, r *http.Request) bool {
 	s.mu.Lock()
 	now := time.Now()
 	for len(s.attempts) > 0 && now.Sub(s.attempts[0]) >= time.Minute {
@@ -94,19 +94,28 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, key string) {
 	if len(s.attempts) >= s.Prefs.Attempts {
 		s.mu.Unlock()
 		fail(w, 429, "尝试过多，请稍后再试")
-		return
+		return false
 	}
 	s.attempts = append(s.attempts, now)
 	pwd := s.Password
 	s.mu.Unlock()
 	if !verify(pwd, r.PostFormValue("password")) {
 		fail(w, 403, "密码错误")
+		return false
+	}
+	s.mu.Lock()
+	s.attempts = nil
+	s.mu.Unlock()
+	return true
+}
+func (s *server) login(w http.ResponseWriter, r *http.Request, key string) {
+	if !s.confirmPassword(w, r) {
 		return
 	}
+	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, key)
-	s.attempts = nil
 	key = token(32)
 	sess := session{token(24), now, true}
 	s.sessions[key] = sess
@@ -191,7 +200,7 @@ func (s *server) mutate(f url.Values) (M, error) {
 	if id != "" {
 		code := randomKey()
 		s.tickets[id] = ticket{hash(code), time.Now().Add(10 * time.Minute)}
-		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.1/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, next.Nodes.get(id).Panel, code)
+		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.2/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, next.Nodes.get(id).Panel, code)
 	}
 	return out, nil
 }
@@ -228,6 +237,35 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if !se.admin {
 		fail(w, 401, "请重新登录")
+		return
+	}
+	if post && strings.HasPrefix(path, "/api/config/") {
+		if !s.confirmPassword(w, r) {
+			return
+		}
+		s.mu.Lock()
+		id := strings.TrimPrefix(path, "/api/config/")
+		a := s.Nodes.get(id)
+		if a == nil || a.Role != "agent" || s.sessions[key] != se {
+			s.mu.Unlock()
+			fail(w, 403, "请重新确认服务器和登录状态")
+			return
+		}
+		var d Desired
+		switch r.PostForm.Get("view") {
+		case "target":
+			d = s.desired(a, 3)
+		case "current":
+			if rep := s.reports[id]; rep != nil && rep.Rev == rep.confirmedConfig.Rev {
+				d = rep.confirmedConfig
+			}
+		}
+		s.mu.Unlock()
+		if d.Rev == "" || d.Rev != r.PostForm.Get("rev") {
+			fail(w, 409, "配置版本已变化，请重新打开查看配置")
+			return
+		}
+		jsonOut(w, d.Config)
 		return
 	}
 	if path == "/api/rulesets" && post {

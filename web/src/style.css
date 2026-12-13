@@ -146,8 +146,6 @@ section { overflow: hidden; margin: 16px 0; }
   .coreOps button { padding: 4px 6px; }
 }
 
-.sniControls { display: grid; grid-template-columns: minmax(0, 1fr) 112px; gap: 8px; }
-.sniControls select { min-width: 0; cursor: pointer; }
 [hidden] { display: none !important; }
 .syncOps { display:flex;align-items:center;gap:10px;font-size:12px;color:#265bc3;margin-top:5px }
 .syncOps button { padding:0;font-size:12px }
@@ -166,3 +164,26 @@ section { overflow: hidden; margin: 16px 0; }
 .latency canvas{width:96px;height:20px}
 .preferences{max-width:760px}.preferences h2{margin:18px 0 12px}.preferences p{margin-top:20px}.preferences small,#ruleURL{display:block;overflow-wrap:anywhere;line-height:1.6}
 #rulePreview{display:flex;gap:6px;flex-wrap:wrap;max-height:108px;overflow:auto;margin-bottom:14px}#rulePreview button{font-size:12px;overflow-wrap:anywhere;padding:4px 8px}#ruleBox{width:min(530px,95vw)}
+aside form,aside form button{text-align:center}
+aside form small{display:block;margin-top:3px}
+.link:disabled{color:#9099a7;opacity:.72}
+.sampling{display:grid;place-items:center;height:145px;color:#697588;font-size:13px;background:repeating-linear-gradient(0deg, transparent 0 43px,#eef1f5 43px 44px)}
+[data-sort-id].sort-placeholder{background:#edf4ff;color:#4267ab}
+.sort-placeholder>*{opacity:.36}
+.sortable-fallback{background:white;display:table;box-shadow:0 6px 18px #14265424;opacity:.94!important;cursor:grabbing}
+.tabs .sortable-fallback{display:flex;background:white}
+.sort-chosen .grip{color:#285ce7}
+.cfgBar,.cfgGroup,.cfgMeta,.copyConfirm>div{display:flex;gap:8px;align-items:center}
+.cfgBar,.cfgMeta{justify-content:space-between;flex-wrap:wrap;margin:12px 0}
+.cfgGroup{gap:0;flex-wrap:wrap}
+.cfgGroup button{font-size:13px;padding:8px 12px;background:white;color:#39465a;border:1px solid #dce2eb;border-radius:0}
+.cfgGroup button:first-child{border-radius:5px 0 0 5px}
+.cfgGroup button:last-child{margin-left:-1px;border-radius:0 5px 5px 0}
+.cfgGroup button:hover:not(:disabled),.cfgGroup button.chosen{color:#2059c7;background:#edf3ff}
+.cfgGroup button.primary{background:#18263b;color:white;border-color:#18263b}
+.cfgMeta,.cfgMsg{color:#65758c;font-size:12px}
+.cfgMsg{color:#087e60;margin:10px 0}
+.copyConfirm{margin:12px 0;background:#fff8eb;border:1px solid #f0dfbf;padding:12px;border-radius:6px}
+.copyConfirm small{color:#845407}.copyConfirm input{margin:6px 0;min-width:0}.copyConfirm button{white-space:nowrap}
+#configJSON{margin:12px 0 0;tab-size:2;min-height:180px}
+@media(max-width:540px){#configBox{padding:14px}.cfgGroup button{padding:7px 10px}#configJSON{font-size:12px;padding:10px}}

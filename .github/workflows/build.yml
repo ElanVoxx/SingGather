@@ -77,28 +77,28 @@ jobs:
           docker build --platform linux/arm64 --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -f Dockerfile.release -t sg-release-arm64 dist
           test "$(docker image inspect sg-release-arm64 -f '{{.Architecture}}')" = arm64
           image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/singgather
-          docker tag sg-release "$image:v1.0.1-amd64"
-          docker tag sg-release-arm64 "$image:v1.0.1-arm64"
+          docker tag sg-release "$image:v1.0.2-amd64"
+          docker tag sg-release-arm64 "$image:v1.0.2-arm64"
           for arch in amd64 arm64; do
-            docker save "$image:v1.0.1-$arch" | gzip -1 > "dist/singgather-linux-$arch.tar.gz"
+            docker save "$image:v1.0.2-$arch" | gzip -1 > "dist/singgather-linux-$arch.tar.gz"
           done
           cp install.sh dist/
           (cd dist && sha256sum install.sh sg-agent-linux-* sg-server-linux-* singgather-linux-*.tar.gz > SHA256SUMS && sha256sum -c SHA256SUMS)
-      - name: Publish v1.0.1 images and GitHub Release
+      - name: Publish v1.0.2 images and GitHub Release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          existing=$(git ls-remote --tags origin refs/tags/v1.0.1)
+          existing=$(git ls-remote --tags origin refs/tags/v1.0.2)
           if [[ -n $existing ]]; then echo 'Already published; leaving release and tags unchanged'; exit 0; fi
           image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/singgather
           DOCKER_CONFIG=$(mktemp -d)
           export DOCKER_CONFIG
           trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for arch in amd64 arm64; do docker push --platform "linux/$arch" "$image:v1.0.1-$arch"; done
-          docker buildx imagetools create -t "$image:v1.0.1" -t "$image:$GITHUB_SHA" "$image:v1.0.1-amd64" "$image:v1.0.1-arm64"
-          docker buildx imagetools inspect "$image:v1.0.1"
-          gh release create v1.0.1 --latest --target "$GITHUB_SHA" --title 'SingGather · 星聚 v1.0.1' --notes-file docs/release-v1.md dist/install.sh dist/SHA256SUMS dist/sg-agent-linux-* dist/sg-server-linux-* dist/singgather-linux-*.tar.gz
-          docker buildx imagetools create -t "$image:latest" "$image:v1.0.1"
-          test "$(gh release view v1.0.1 --json assets --jq '.assets | length')" = 8
+          for arch in amd64 arm64; do docker push --platform "linux/$arch" "$image:v1.0.2-$arch"; done
+          docker buildx imagetools create -t "$image:v1.0.2" -t "$image:$GITHUB_SHA" "$image:v1.0.2-amd64" "$image:v1.0.2-arm64"
+          docker buildx imagetools inspect "$image:v1.0.2"
+          gh release create v1.0.2 --latest --target "$GITHUB_SHA" --title 'SingGather · 星聚 v1.0.2' --notes-file docs/release-v1.md dist/install.sh dist/SHA256SUMS dist/sg-agent-linux-* dist/sg-server-linux-* dist/singgather-linux-*.tar.gz
+          docker buildx imagetools create -t "$image:latest" "$image:v1.0.2"
+          test "$(gh release view v1.0.2 --json assets --jq '.assets | length')" = 8

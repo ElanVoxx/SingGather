@@ -12,10 +12,10 @@ import (
 
 var endpointPattern = regexp.MustCompile(`^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`)
 
-func (ns Nodes) nextNodeRank() *int {
+func (ns Nodes) nextRank(servers bool) *int {
 	rank := 0
 	for _, x := range ns.ordered() {
-		if x.Role != "agent" {
+		if (x.Role == "agent") == servers {
 			x.Rank = ptr(rank)
 			rank++
 		}
@@ -66,7 +66,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 		if ns.get("local") != nil {
 			return "", bad
 		}
-		s.Nodes = append(ns, &Node{ID: "local", Name: "面板本机", Role: "agent"})
+		s.Nodes = append(ns, &Node{ID: "local", Name: "面板本机", Role: "agent", Rank: ns.nextRank(true)})
 	case "agent", "reissue":
 		host := strings.TrimSuffix(f.Get("panel"), "/")
 		if !endpointPattern.MatchString(host) {
@@ -83,7 +83,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 			}
 		}
 		if op == "agent" {
-			n = &Node{ID: token(8), Name: name, Role: "agent"}
+			n = &Node{ID: token(8), Name: name, Role: "agent", Rank: ns.nextRank(true)}
 			s.Nodes = append(ns, n)
 		}
 		if n.Role != "agent" || n.ID == "local" {
@@ -150,7 +150,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 		}
 	case "url", "edit_url":
 		if op == "url" {
-			n = &Node{ID: token(8), Role: "exit", Rank: ns.nextNodeRank()}
+			n = &Node{ID: token(8), Role: "exit", Rank: ns.nextRank(false)}
 			s.Nodes = append(ns, n)
 		}
 		if n.Agent != "" || n.Role != "exit" {
@@ -255,7 +255,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 			copy := *n
 			old = &copy
 		} else {
-			n = &Node{ID: token(8), Agent: agent, Role: role, Rank: ns.nextNodeRank()}
+			n = &Node{ID: token(8), Agent: agent, Role: role, Rank: ns.nextRank(false)}
 			s.Nodes = append(ns, n)
 		}
 		n.Name, n.Note, n.Dual = name, f.Get("note"), dual && role == "exit"

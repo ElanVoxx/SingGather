@@ -11,13 +11,8 @@ generated=
 # Use the official stable image as a binary source, not a second daemon.
 core_args=()
 prepare_core(){
-  local source=$image cid tmp version
-  # Fresh installs use the tested core already bundled in the app image.
-  if [[ -n ${1:-} ]]; then
-    source="ghcr.io/sagernet/sing-box:$1"
-    docker pull "$source"
-  fi
-  cid=$(docker create "$source" version)
+  local cid tmp version
+  cid=$(docker create "$image" version)
   tmp=$(mktemp "$dir/.sb.XXXXXX")
   if ! docker cp "$cid:/usr/local/bin/sing-box" "$tmp"; then
     docker rm "$cid" >/dev/null; rm -f -- "$tmp"; return 1
@@ -25,7 +20,6 @@ prepare_core(){
   docker rm "$cid" >/dev/null
   chmod 755 "$tmp"
   version=$(docker run --rm --entrypoint sing-box -v "$tmp:/usr/local/bin/sing-box:ro" "$image" version | awk 'NR==1{print $3}')
-  [[ -z ${1:-} || v$version == "$1" ]] || { echo '核心版本不匹配'; return 1; }
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '未取得官方稳定版本'; return 1; }
   mv -f -- "$tmp" "$dir/sing-box-$version"
   core_args=(-v "$dir/sing-box-$version:/usr/local/bin/sing-box:ro")
@@ -37,7 +31,7 @@ keep_core(){
   local tmp current mounted
   mounted=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/usr/local/bin/sing-box"}}{{.Source}}{{end}}{{end}}' "$name")
   if [[ -n $mounted ]]; then
-    [[ -f $mounted && -x $mounted ]] || { echo '现有核心文件不存在，请先选择 5 更新核心'; return 1; }
+    [[ -f $mounted && -x $mounted ]] || { echo '现有核心文件不存在，请先恢复原核心文件'; return 1; }
     core_args=(-v "$mounted:/usr/local/bin/sing-box:ro")
   else
     tmp=$(mktemp "$dir/.sb.XXXXXX")
@@ -75,7 +69,7 @@ if [[ ${1:-} == --enroll ]]; then
   ticket=${3:-}
   [[ $panel =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ && $ticket =~ ^code=[A-Za-z0-9_-]{43}$ ]] || { echo '安装参数无效，请在面板重新生成命令'; exit 1; }
   [[ ! -f $base_dir/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
-  SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.1
+  SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.2
 else
   if [[ ${1:-} != --stdin ]];then exec </dev/tty;fi
   echo 'SingGather · 星聚 | 1 面板   2 Agent'
@@ -92,7 +86,7 @@ image=singgather:local
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ ${1:-} != --enroll ]]; then
   if [[ $role == 1 ]]; then
-    echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 仅更新 sing-box   6 备份   7 恢复'
+    echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 备份   6 恢复'
   else
     echo '1 安装 Agent   2 更新 Agent   3 卸载 Agent'
   fi
@@ -100,7 +94,7 @@ if [[ ${1:-} != --enroll ]]; then
   op=${op:-1}
   if [[ $op == 0 ]]; then exec bash "$0"; fi
 fi
-SG_IMAGE=${SG_IMAGE:-ghcr.io/elanvoxx/singgather:v1.0.1}
+SG_IMAGE=${SG_IMAGE:-ghcr.io/elanvoxx/singgather:v1.0.2}
 build(){
   if ! command -v docker >/dev/null; then
     echo '正在安装 Docker；若 dpkg 正忙，将等待最多 300 秒。'
@@ -115,10 +109,10 @@ build(){
     docker tag "${SG_IMAGE#local:}" "$image"
   else
     if ! docker pull "$SG_IMAGE"; then
-      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v1.0.1  ]] || return 1
+      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v1.0.2  ]] || return 1
       local arch tmpdir
       case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) return 1;; esac
-      local archive=singgather-linux-$arch.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.1
+      local archive=singgather-linux-$arch.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.2
       tmpdir=$(mktemp -d)
       echo '镜像仓库不可用，改用相同版本的 GitHub Release 离线镜像。'
       (cd "$tmpdir" && curl -fLsS --retry 3 "$source/SHA256SUMS" -o SHA256SUMS &&
@@ -534,7 +528,7 @@ wait_native(){
   return 1
 }
 fetch_native_agent(){
-  local base=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.1 file=sg-agent-linux-$arch
+  local base=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.2 file=sg-agent-linux-$arch
   curl -fsSL --retry 3 "$base/$file" -o "$stage/sg-agent"
   curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$stage/checksums"
   local sum
@@ -702,14 +696,8 @@ case $op in
     docker start "$name" >/dev/null;trap - EXIT;;
   5)
     validate_panel;require_sqlite;current_image
-    read -rp '输入稳定核心版本号（如 1.14.9，回车取消）：' requested
-    [[ -n $requested ]] || exit 0
-    [[ $requested =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-    prepare_core "v$requested";switch_panel update;;
-  6)
-    validate_panel;require_sqlite;current_image
     snapshot;;
-  7)
+  6)
     validate_panel;require_sqlite;current_image;keep_core
     read -rp '备份目录名称（snapshot-...）：' input
     [[ $input =~ ^snapshot-[[:alnum:]]{8}$ ]] || exit 1
@@ -721,5 +709,5 @@ case $op in
     switch_panel restore "$input";;
   *) exit 1;;
 esac
-if [[ $op == 1 || $op == 2 || $op == 5 || $op == 7 ]];then setup_ufw panel;fi
+if [[ $op == 1 || $op == 2 || $op == 6 ]];then setup_ufw panel;fi
 echo '完成'

@@ -3,9 +3,17 @@
 import json, time, urllib.request, urllib.parse, urllib.error, http.cookiejar
 
 base = "http://127.0.0.1:8090"
+# This Docker test has only an isolated loopback socket, without the HTTPS proxy.
+# Accept Secure cookies over this test transport only. The Go tests check the flag.
 client = urllib.request.build_opener(
     urllib.request.ProxyHandler({}),
-    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+    urllib.request.HTTPCookieProcessor(
+        http.cookiejar.CookieJar(
+            policy=http.cookiejar.DefaultCookiePolicy(
+                secure_protocols=("https", "http")
+            )
+        )
+    ),
 )
 
 
@@ -39,6 +47,8 @@ csrf = api("session")["csrf"]
 key = api("login", dict(csrf=csrf, password="test-demo-only"))["csrf"]
 state = api("panel")
 assert not state["nodes"]
+assert state["prefs"]["secure"]
+wait(lambda: len(api("hardware").get("history") or []) >= 2)
 api("change", dict(op="local", csrf=key))
 wait(lambda: api("status")["states"]["local"] == "已同步")
 for command, expected in [("pause", "paused"), ("resume", "running")]:

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +26,19 @@ func text(path string) string {
 	return strings.TrimSpace(string(b))
 }
 func integer(v string) int64 { i, _ := strconv.ParseInt(v, 10, 64); return i }
+func sampleHardware(ctx context.Context) {
+	hardware()
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			hardware()
+		}
+	}
+}
 func hardware() M {
 	meter.Lock()
 	defer meter.Unlock()
@@ -89,7 +104,7 @@ func hardware() M {
 		}
 	}
 	meter.rx, meter.tx, meter.t = rx, tx, time.Now()
-	m["history"] = meter.history
+	m["history"] = slices.Clone(meter.history)
 	meter.last = m
 	return m
 }

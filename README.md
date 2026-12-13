@@ -12,14 +12,14 @@
 
 ```bash
 apt-get update && apt-get install -y curl ca-certificates
-curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.1/install.sh -o /root/sg.sh && bash /root/sg.sh
+curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.2/install.sh -o /root/sg.sh && bash /root/sg.sh
 ```
 
 选择 **1 面板 → 1 完整安装**。端口和密码都可以直接回车，默认端口为 `8090`，随机生成的密码只显示一次。
 
 ### 2. 配置 HTTPS
 
-面板默认仅监听 `127.0.0.1:8090`。使用 Caddy 时，将下方域名换成自己的域名，反代整个站点：
+面板默认仅监听 `127.0.0.1:8090`。新安装默认启用仅 HTTPS Cookie，请通过 HTTPS 登录。使用 Caddy 时，将下方域名换成自己的域名，反代整个站点：
 
 ```caddyfile
 panel.example.com {
@@ -39,7 +39,7 @@ panel.example.com {
 - **服务器**：查看资源占用、在线状态和同步日志，启停 sing-box，重试失败的配置。
 - **节点**：管理 VLESS-REALITY 和 SS2022，按服务器分组、拖动排序，复制 Sub-Store 链接。
 - **中转**：保留直连，另开端口走指定落地。支持导入 SS2022、SOCKS5 出口，显示延迟趋势。
-- **规则集**：混填域名、IP 和 CIDR，自动编译为 `.srs`。默认私有，公开后可通过固定链接下载。
+- **规则集**：混填域名、IP 和 CIDR，自动编译为 `.srs`。新建时默认公开，任何人可通过固定链接下载；私有规则请取消勾选。
 - **面板设置**：调整登录有效期、登录限速、Agent 心跳和公开下载权限。新版 Agent 支持配置变更即时通知，断线重连后自动补发。
 
 > 已启用 UFW 且满足联动条件时，安装脚本会配置节点端口自动放行与回收。若需自行管理防火墙，运行脚本时使用 `SG_UFW=off bash /root/sg.sh`。

@@ -8,10 +8,10 @@ menu(){ printf '%s\n' "$@" | bash install.sh --stdin; }
 check(){ for i in $(seq 1 20); do if docker exec sg-panel sg-server health;then return 0;fi; sleep 1;done;return 1; }
 menu 1 1 18742 'test-demo-only' 'test-demo-only'
 check
-menu 1 6
+menu 1 5
 snapshot=$(basename "$(find /var/backups/singgather -name 'snapshot-*' -type d -print -quit)")
 menu 1 4 'test-second-only' 'test-second-only'
-menu 1 7 "$snapshot" RESTORE
+menu 1 6 "$snapshot" RESTORE
 check
 menu 1 2
 check
@@ -21,6 +21,6 @@ invalid=$(mktemp -d /var/backups/singgather/snapshot-XXXXXXXX)
 printf 'not a database' > "$invalid/singgather.sqlite"
 echo PORT=18742 > "$invalid/settings"
 (cd "$invalid" && sha256sum settings singgather.sqlite > SHA256SUMS)
-if menu 1 7 "${invalid##*/}" RESTORE; then echo 'Expected rollback'; exit 1; fi
+if menu 1 6 "${invalid##*/}" RESTORE; then echo 'Expected rollback'; exit 1; fi
 check
 menu 1 3 DELETE

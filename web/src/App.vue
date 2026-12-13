@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from "vue";
+import DomainInput from "./DomainInput.vue";
+import { vSort } from "./sort";
 type Dict = Record<string, any>;
 const origin = location.origin;
 const pages: Record<string, string> = {
@@ -126,9 +128,9 @@ function delay(n: Dict) {
           ? "连接失败"
           : a[1] + " ms";
 }
-function plot(series: number[][], col: number) {
+function plot(series: number[][], col: number, scale?: number) {
   const vals = series.map((p) => p[col]);
-  const maxV = Math.max(1, ...vals),
+  const maxV = scale ?? Math.max(1, ...vals),
     minV = Math.min(...vals, 0);
   return vals
     .map(
@@ -137,6 +139,7 @@ function plot(series: number[][], col: number) {
     )
     .join(" ");
 }
+const netMax = computed(() => Math.max(1, ...(hw.value.history || []).flat()));
 function decodePage() {
   const u = new URL(location.href);
   const key = u.searchParams.get("page") || "overview";
@@ -176,6 +179,7 @@ async function api(path: string, data?: Dict) {
     throw Error("请求失败，请检查面板连接");
   }
   if (r.status === 401) {
+    resetCopy();
     modal.value?.close();
     session.value = await api("session");
   }
@@ -243,6 +247,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("popstate", back);
 });
 async function open(kind: string, heading: string, values: Dict = {}) {
+  resetCopy();
   mode.value = kind;
   title.value = heading;
   form.value = { ...values };
@@ -250,7 +255,76 @@ async function open(kind: string, heading: string, values: Dict = {}) {
   await nextTick();
   modal.value?.showModal();
 }
+const confirmCopy = ref(false),
+  confirmPwd = ref(""),
+  copyMsg = ref("");
+const jsonText = computed(() =>
+  JSON.stringify(cfg.value[selected.value]?.config, null, 2),
+);
+function resetCopy() {
+  confirmCopy.value = false;
+  confirmPwd.value = "";
+  copyMsg.value = "";
+}
+function selectConfig(view: string) {
+  resetCopy();
+  selected.value = view;
+  error.value = "";
+}
+async function copyConfig(full = false) {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = "";
+  copyMsg.value = "";
+  try {
+    if (!navigator.clipboard?.writeText)
+      throw Error("请通过 HTTPS 访问并允许剪贴板写入");
+    if (full) {
+      const id = cfg.value.id,
+        view = selected.value,
+        rev = cfg.value[view].rev;
+      const request = api("config/" + id, {
+        view,
+        rev,
+        password: confirmPwd.value,
+      });
+      const content = request.then((data) => {
+        if (
+          cfg.value.id !== id ||
+          selected.value !== view ||
+          !modal.value?.open
+        )
+          throw Error("已取消复制");
+        return JSON.stringify(data, null, 2);
+      });
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard.write) {
+        const data = content.then(
+          (value) => new Blob([value], { type: "text/plain" }),
+        );
+        await navigator.clipboard
+          .write([new ClipboardItem({ "text/plain": data })])
+          .catch(async (err) => {
+            await content;
+            throw err;
+          });
+      } else await navigator.clipboard.writeText(await content);
+    } else {
+      await navigator.clipboard.writeText(jsonText.value);
+    }
+    resetCopy();
+    copyMsg.value = full
+      ? "完整配置已复制，请注意剪贴板中的密钥。"
+      : "已复制脱敏配置";
+  } catch (e: any) {
+    error.value =
+      e.name === "NotAllowedError" ? "浏览器未允许写入剪贴板" : e.message;
+  } finally {
+    confirmPwd.value = "";
+    busy.value = false;
+  }
+}
 function close() {
+  resetCopy();
   modal.value?.close();
   error.value = "";
   form.value = {};
@@ -310,7 +384,8 @@ function control(n: Dict, cmd: string) {
 }
 async function inspect(id: string) {
   try {
-    cfg.value = await api("config/" + id);
+    resetCopy();
+    cfg.value = { ...(await api("config/" + id)), id };
     selected.value = cfg.value.current ? "current" : "target";
     open("config", "配置 · " + cfg.value.name);
   } catch (e: any) {
@@ -416,7 +491,7 @@ function rule(item?: Dict) {
   open("rule", item ? "编辑规则集" : "新增规则集", {
     slug: item?.name || "",
     revision: item?.revision || "",
-    public: item?.public || false,
+    public: item?.public ?? true,
     domains: item?.domains.join("\n") || "",
   });
 }
@@ -431,18 +506,34 @@ function eraseRule(item: Dict) {
   if (confirm("删除规则集并停止分享？"))
     send({ slug: item.name, revision: item.revision, delete: "1" }, "rulesets");
 }
-let dragged = "";
-function drop(id: string, group: string) {
-  const ids = (group === "servers" ? servers.value : visible.value).map(
-    (n) => n.id,
+let savingOrder = false;
+async function reorder(ids: string[], group: string) {
+  if (savingOrder || busy.value) return;
+  const old = panel.value.nodes as Dict[];
+  const indexed = new Map(old.map((n) => [n.id, n]));
+  const set = new Set(ids);
+  let i = 0;
+  if (set.size !== ids.length || !ids.every((id) => indexed.has(id))) return;
+  savingOrder = true;
+  busy.value = true;
+  panel.value.nodes = old.map((n) =>
+    set.has(n.id) ? indexed.get(ids[i++]) : n,
   );
-  const from = ids.indexOf(dragged),
-    to = ids.indexOf(id);
-  if (from < 0 || to < 0 || from === to) return;
-  ids.splice(from, 1);
-  ids.splice(to, 0, dragged);
-  dragged = "";
-  send({ group, id: ids }, "order");
+  try {
+    await api("order", { group, id: ids });
+  } catch (e: any) {
+    panel.value.nodes = old;
+    error.value = e.message;
+  } finally {
+    savingOrder = false;
+    busy.value = false;
+  }
+}
+function sortTabs(ids: string[]) {
+  reorder(ids, "servers");
+}
+function sortRows(ids: string[]) {
+  reorder(ids, page.value);
 }
 </script>
 <template>
@@ -471,7 +562,7 @@ function drop(id: string, group: string) {
         >{{ label }}</a
       >
       <form @submit.prevent="logout">
-        <button>退出登录</button><small>v1.0.1</small>
+        <button>退出登录</button><small>v1.0.2</small>
       </form>
     </aside>
     <main>
@@ -533,19 +624,39 @@ function drop(id: string, group: string) {
           <section class="pad">
             <h2>网络速率</h2>
             <p class="netinfo">
-              ↓ 接收 {{ Math.round((hw.rx || 0) / 1024) }} KB/s　↑ 发送
-              {{ Math.round((hw.tx || 0) / 1024) }} KB/s
+              <span
+                >↓ 接收
+                {{
+                  hw.rx == null ? "—" : (hw.rx / 1024).toFixed(1) + " KB/s"
+                }}</span
+              ><span
+                >↑ 发送
+                {{
+                  hw.tx == null ? "—" : (hw.tx / 1024).toFixed(1) + " KB/s"
+                }}</span
+              >
             </p>
+            <div v-if="(hw.history?.length || 0) < 2" class="sampling">
+              正在采集网络速率，稍后自动显示曲线…
+            </div>
             <svg
+              v-else
               viewBox="0 0 100 100"
               width="100%"
               height="145"
               preserveAspectRatio="none"
             >
+              <path
+                v-for="y in [5, 35, 65, 95]"
+                :key="y"
+                :d="`M0 ${y}H100`"
+                stroke="#e2e8f0"
+                vector-effect="non-scaling-stroke"
+              />
               <polyline
                 v-for="i in [0, 1]"
                 :key="i"
-                :points="plot(hw.history || [], i)"
+                :points="plot(hw.history, i, netMax)"
                 :stroke="i ? '#13a17b' : '#245cf0'"
                 fill="none"
                 stroke-width="2"
@@ -574,7 +685,7 @@ function drop(id: string, group: string) {
         </div></template
       >
       <template v-if="['servers', 'nodes'].includes(page)">
-        <nav class="tabs" v-if="page === 'nodes'">
+        <nav class="tabs" v-if="page === 'nodes'" v-sort="sortTabs">
           <button
             :class="{ active: tab === 'url' }"
             @click="go('nodes', 'url')"
@@ -583,14 +694,12 @@ function drop(id: string, group: string) {
           ><button
             v-for="a in servers"
             :key="a.id"
-            draggable="true"
-            @dragstart="dragged = a.id"
-            @dragover.prevent
-            @drop.prevent="drop(a.id, 'servers')"
+            :data-sort-id="a.id"
             :class="{ active: tab === a.id }"
             @click="go('nodes', a.id)"
           >
-            ⠿ {{ a.name }} <em>{{ count(a.id) }}</em>
+            <span class="grip" title="拖动排序" @click.stop></span>{{ a.name }}
+            <em>{{ count(a.id) }}</em>
           </button>
         </nav>
         <section>
@@ -621,18 +730,11 @@ function drop(id: string, group: string) {
                   </th>
                 </tr>
               </thead>
-              <tbody>
-                <tr
-                  v-for="n in visible"
-                  :key="n.id"
-                  draggable="true"
-                  @dragstart="dragged = n.id"
-                  @dragover.prevent
-                  @drop.prevent="drop(n.id, page)"
-                >
+              <tbody v-sort="sortRows" :key="page + tab">
+                <tr v-for="n in visible" :key="n.id" :data-sort-id="n.id">
                   <td>
                     <div class="identity">
-                      <span>⠿</span>
+                      <span class="grip" title="拖动排序"></span>
                       <div>
                         <b>{{ n.name }}</b
                         ><small>{{
@@ -713,7 +815,12 @@ function drop(id: string, group: string) {
                         改名</button
                       ><button
                         class="link"
-                        v-if="n.id !== 'local'"
+                        :disabled="n.id === 'local'"
+                        :title="
+                          n.id === 'local'
+                            ? '内置 Agent 无需接入命令'
+                            : undefined
+                        "
                         @click="agent(n)"
                       >
                         接入命令</button
@@ -897,7 +1004,11 @@ function drop(id: string, group: string) {
         </form>
       </section>
     </main>
-    <dialog ref="modal" @cancel="close">
+    <dialog
+      ref="modal"
+      :id="mode === 'config' ? 'configBox' : undefined"
+      @cancel="close"
+    >
       <button class="close" @click="close">×</button>
       <h2>{{ title }}</h2>
       <p class="error" v-if="error">{{ error }}</p>
@@ -905,22 +1016,65 @@ function drop(id: string, group: string) {
         <textarea readonly :value="text"></textarea
         ><button @click="copy(text)">复制</button></template
       >
-      <template v-else-if="mode === 'config'"
-        ><p>{{ cfg.reason }}</p>
-        <div class="row">
-          <button v-if="cfg.current" @click="selected = 'current'">
-            上次确认</button
-          ><button @click="selected = 'target'">面板目标</button>
+      <template v-else-if="mode === 'config'">
+        <div class="cfgBar">
+          <div class="cfgGroup">
+            <button
+              :disabled="!cfg.current || busy"
+              :class="{ chosen: selected === 'current' }"
+              @click="selectConfig('current')"
+            >
+              上次确认</button
+            ><button
+              :disabled="busy"
+              :class="{ chosen: selected === 'target' }"
+              @click="selectConfig('target')"
+            >
+              面板目标
+            </button>
+          </div>
+          <div class="cfgGroup">
+            <button :disabled="busy" @click="copyConfig()">复制脱敏配置</button
+            ><button
+              :disabled="busy"
+              class="primary"
+              @click="
+                confirmCopy = !confirmCopy;
+                confirmPwd = '';
+                copyMsg = '';
+              "
+            >
+              复制完整配置
+            </button>
+          </div>
         </div>
-        <textarea
-          rows="18"
-          readonly
-          :value="JSON.stringify(cfg[selected], null, 2)"
-        ></textarea
-        ><button @click="copy(JSON.stringify(cfg[selected], null, 2))">
-          复制脱敏配置
-        </button></template
-      >
+        <div class="cfgMeta">
+          <span
+            >{{ cfg.state || "未上报" }} ·
+            {{ cfg[selected]?.rev.slice(0, 10) }}</span
+          ><span>预览已脱敏</span>
+        </div>
+        <small>{{ cfg.reason }}</small>
+        <form
+          v-if="confirmCopy"
+          class="copyConfirm"
+          @submit.prevent="copyConfig(true)"
+        >
+          <small>完整配置含私钥和密码，请勿公开分享。</small>
+          <div>
+            <input
+              type="password"
+              v-model="confirmPwd"
+              required
+              autocomplete="current-password"
+              aria-label="管理员密码"
+              placeholder="输入管理员密码确认"
+            /><button :disabled="busy">确认复制</button>
+          </div>
+        </form>
+        <p role="status" v-if="copyMsg" class="cfgMsg">{{ copyMsg }}</p>
+        <pre id="configJSON">{{ jsonText }}</pre>
+      </template>
       <form v-else @submit.prevent="save">
         <label
           v-if="
@@ -1022,25 +1176,7 @@ function drop(id: string, group: string) {
               v-model="form.port" /></label
           ><template v-if="form.kind === 'vless'">
             <label for="sni">REALITY 握手域名</label>
-            <div class="sniControls">
-              <input
-                id="sni"
-                v-model.trim="form.sni"
-                required
-                autocomplete="off"
-                placeholder="选择预置域名或手动输入"
-              />
-              <select
-                aria-label="预置域名"
-                :value="presets.includes(form.sni) ? form.sni : ''"
-                @change="form.sni = ($event.target as HTMLSelectElement).value"
-              >
-                <option value="">预置域名</option>
-                <option v-for="h in presets" :key="h" :value="h">
-                  {{ h }}
-                </option>
-              </select>
-            </div>
+            <DomainInput v-model="form.sni" :items="presets" />
           </template>
           <details v-if="form.id">
             <summary>高级 · 修改密钥</summary>
