@@ -15,6 +15,13 @@ func envelope(config string) []byte {
 	json.Unmarshal([]byte(config), &cfg)
 	return []byte(`{"config":` + config + `,"rev":"` + digest(cfg) + `","paused":false,"generation":0}`)
 }
+func TestHeartbeatPolicy(t *testing.T) {
+	for payload, seconds := range map[string]int64{`{"next":5}`: 5, `{"next":30}`: 30, `{"next":45}`: 45, `{"next":3600}`: 0, `{}`: 0} {
+		if int64(nextHeartbeat([]byte(payload)).Seconds()) != seconds {
+			t.Fatal(payload)
+		}
+	}
+}
 func TestWildcardListen(t *testing.T) {
 	if !addr("::") || !addr("0.0.0.0") || addr("ff02::1") || addr("::ffff:192.0.2.1") {
 		t.Fatal("listen validation")

@@ -74,6 +74,7 @@ func (e *engine) stop() {
 		<-e.done
 	}
 	e.proc = nil
+	e.done = nil
 }
 func (e *engine) start(path string) string {
 	t := &tail{}
@@ -194,7 +195,7 @@ func (e *engine) report() url.Values {
 	} else if e.failure != "" {
 		state = "failed"
 	}
-	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}, "probe": {"1"}}
+	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}, "probe": {"1"}, "adaptive": {"1"}}
 	if state == "running" && e.failure == "" {
 		e.probes.report(f, e.rev)
 	}
@@ -243,6 +244,19 @@ func (e *engine) step(data []byte) bool {
 	log.Print("configuration applied")
 	return true
 }
+func nextHeartbeat(data []byte) time.Duration {
+	switch string(data) {
+	case `{"next":5}`:
+		return 5 * time.Second
+	case `{"next":15}`:
+		return 15 * time.Second
+	case `{"next":30}`:
+		return 30 * time.Second
+	case `{"next":45}`:
+		return 45 * time.Second
+	}
+	return 0
+}
 func main() {
 	u, err := url.Parse(os.Getenv("PANEL"))
 	token := os.Getenv("TOKEN")
@@ -265,19 +279,7 @@ func main() {
 	defer cancel()
 	var c *websocket.Conn
 	for ctx.Err() == nil {
-		if e.proc != nil {
-			select {
-			case <-e.done:
-				e.proc = nil
-				e.failure = "crash"
-				e.failedRev = ""
-				if e.start(live) != "" {
-					e.rev = ""
-					log.Print("core restart failed")
-				}
-			default:
-			}
-		}
+		wait := 10 * time.Second
 		if c == nil {
 			dial := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 			c, _, err = dial.DialContext(ctx, u.String(), http.Header{"Authorization": {token}})
@@ -293,6 +295,10 @@ func main() {
 			if err == nil {
 				c.SetReadDeadline(time.Now().Add(15 * time.Second))
 				_, data, err = c.ReadMessage()
+			}
+			if delay := nextHeartbeat(data); delay > 0 && err == nil {
+				wait = delay
+				data = []byte("{}")
 			}
 			if err != nil {
 				log.Print("sync: ", err)
@@ -311,7 +317,16 @@ func main() {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(10 * time.Second):
+		case <-e.done:
+			e.done = nil
+			e.proc = nil
+			e.failure = "crash"
+			e.failedRev = ""
+			if e.start(live) != "" {
+				e.rev = ""
+				log.Print("core restart failed")
+			}
+		case <-time.After(wait):
 		}
 	}
 }

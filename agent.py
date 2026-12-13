@@ -197,7 +197,7 @@ class Sampler:
         self.worker.start()
 
 
-def main(local_sync=None):
+def main(local_sync=None, local_delay=None):
     os.umask(0o077)
     fetch = local_sync or remote_sync()
     sampler = Sampler()
@@ -354,7 +354,13 @@ def main(local_sync=None):
                 elif isinstance(exc, json.JSONDecodeError):
                     print("同步未返回 JSON，请检查 /sync 是否被反代到面板", flush=True)
             print("Sync:", type(exc).__name__, str(exc), flush=True)
-        time.sleep(3 if local_sync else 10)
+        if local_delay and not error:
+            for tick in range(local_delay()):
+                time.sleep(1)
+                if tick + 1 >= local_delay() or (proc and proc.poll() is not None):
+                    break
+        else:
+            time.sleep(3 if local_sync else 10)
 
 
 if __name__ == "__main__":

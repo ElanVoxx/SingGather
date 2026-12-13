@@ -20,6 +20,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import agent
 import hardware
+from console_ui import Console
 from contract import DEFAULT_STRATEGY, STRATEGIES, revision
 from core import (
     build,
@@ -34,7 +35,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="1.0.0-rc.1",
+    APP_VERSION="1.0.0-rc.2",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -87,6 +88,7 @@ def clear_runtime(id):
         last_reports,
         retries,
         latencies,
+        intervals,
     ):
         table.pop(id, None)
 
@@ -172,6 +174,15 @@ def save(path, data):
     tmp.replace(path)
     if path == store:
         _snapshot.cache_clear()
+
+
+console = Console(root)
+console.install(app, save)
+intervals = {}
+
+
+def offline_after(id):
+    return max(45, intervals.get(id, 10) * 2 + 10)
 
 
 def read():
@@ -375,7 +386,7 @@ def heartbeat(nodes, id, rev, error, report=None):
     previous = status.get(id)
     if (
         not previous
-        or time.time() - previous[0] > 45
+        or time.time() - previous[0] > offline_after(id)
         or previous[1:] != (state, desired)
         or changed_reason
     ):
@@ -412,6 +423,10 @@ def sync():
             and f.get("applied_generation") == str(result["generation"])
             and f.get("core_state") == ("paused" if result["paused"] else "running")
         ):
+            if f.get("adaptive") == "1":
+                intervals[id] = console.delay()
+                return "", 204, {"X-SG-Next": str(intervals[id])}
+            intervals.pop(id, None)
             return "", 204
         return result
 
@@ -430,7 +445,10 @@ def supervise_local():
             with lock:
                 enabled = "local" in snapshot()
             if enabled:
-                agent.main(local_sync)
+                agent.main(
+                    local_sync,
+                    lambda: 3 if console.delay() == 5 else min(15, console.delay()),
+                )
                 for name in ("live.json", "new.json", "paused"):
                     (root / "local" / name).unlink(missing_ok=True)
         except Exception:
@@ -707,7 +725,7 @@ def server_states(nodes):
             t, s, r = status.get(id, (0, "", ""))
             states[id] = (
                 "离线"
-                if time.time() - t > 45
+                if time.time() - t > offline_after(id)
                 else (
                     s
                     if desired_config(
@@ -898,11 +916,19 @@ def index():
     if request.method == "POST" and f.get("csrf") != csrf:
         abort(403)
     if not session.get("admin"):
+        if request.method == "POST" and not console.allow_login():
+            return (
+                render_template("index.html", error="登录尝试过多，请 60 秒后再试"),
+                429,
+            )
         if request.method == "POST" and check_password_hash(
             app.config["HASH"], f.get("password", "")
         ):
             session.clear()
             session.permanent = True
+            with console.login_lock:
+                console.attempts.clear()
+            session["issued"] = int(time.time())
             session["admin"] = True
             return redirect("/")
         return render_template("index.html", error="密码错误" if f else "")
@@ -911,7 +937,7 @@ def index():
         return redirect("/")
     with lock:
         page = request.args.get("page", "overview")
-        if page not in ("overview", "servers", "nodes", "logs"):
+        if page not in ("overview", "servers", "nodes", "logs", "rules", "settings"):
             abort(404)
         command = error = None
         route_json = (
@@ -982,6 +1008,8 @@ def index():
         default_strategy=DEFAULT_STRATEGY,
         share_url=share_url,
         route_key=route_key,
+        prefs=console.options,
+        rule_lists=console.listing() if page == "rules" else [],
         metrics=hardware.snapshot() if page == "overview" else None,
         bound={n["target"] for n in nodes.values() if n.get("target")},
         cores=current_cores,

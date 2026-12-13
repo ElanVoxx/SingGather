@@ -605,6 +605,7 @@ async function refreshHardware() {
 
 
 function refreshView() {
+  if (byId('rulesData') || document.querySelector('.preferences')) return;
   if (byId('logRows')) return refreshLogs();
   refreshStatus();
   refreshHardware()
@@ -749,4 +750,49 @@ function paintLatency(history, cores, states) {
     canvas.setAttribute('aria-label',el.title);
     el.append(canvas);
   }
+}
+
+function ruleAt(index) { return JSON.parse(byId('rulesData').textContent)[index]; }
+function editRule(index) {
+  const row=ruleAt(index), form=byId('ruleForm'), f=form.elements;
+  byId('ruleTitle').textContent=row?'编辑规则集':'新增规则集';
+  f.slug.value=row?.name||''; f.slug.readOnly=!!row;
+  f.slug.oninput=previewRules;
+  f.revision.value=row?.revision||'';
+  f.domains.value=row?.domains.join('\n')||'';
+  f.public.checked=!!row?.public;
+  form.querySelector('.error').textContent='';
+  previewRules();showBox('ruleBox');
+}
+function previewRules(){
+  const f=byId('ruleForm').elements, box=byId('rulePreview');
+  const list=[...new Set(f.domains.value.toLowerCase().split(/[\s,，]+/).filter(Boolean))];
+  box.replaceChildren();
+  for(const value of list.slice(0,500)){
+    const btn=document.createElement('button');btn.type='button';btn.className='soft';btn.textContent=value+' ×';
+    btn.onclick=()=>{f.domains.value=list.filter(v=>v!==value).join('\n');previewRules()};box.append(btn);
+  }
+  byId('ruleURL').textContent=f.public.checked ? `${location.origin}/share/${f.slug.value||'名称'}.srs` : '私有 · 不提供公开下载';
+}
+async function copyRule(btn){
+  const url=btn.previousElementSibling.href;
+  try{await navigator.clipboard.writeText(url);btn.textContent='已复制'}catch{prompt('复制下载链接',url)}
+}
+async function submitRule(data,btn){
+  btn.disabled=true;
+  try {
+    const r=await fetch('/api/rulesets',{method:'POST',body:new URLSearchParams(data)});
+    if(r.status===403)throw Error('登录已过期，请重新登录');
+    if(r.status===413)throw Error('内容过长，请减少域名数量');
+    const result=await r.json();if(!result.saved)throw Error(result.error||'保存失败');
+    await navigateTo('/?page=rules',false);
+  }finally{btn.disabled=false}
+}
+async function saveRule(e){
+  e.preventDefault();const form=e.target;
+  try{await submitRule(new FormData(form),form.querySelector('button:not([type])'))}catch(err){form.querySelector('.error').textContent=err.message}
+}
+async function deleteRule(index,btn){
+  const item=ruleAt(index);if(!confirm(`删除 ${item.name}？公开链接将失效。`))return;
+  try{await submitRule({slug:item.name,revision:item.revision,delete:'1',csrf:byId('ruleForm').elements.csrf.value},btn)}catch(err){notice(err.message)}
 }

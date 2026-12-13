@@ -11,7 +11,7 @@ WORKDIR /app
 COPY --from=builder /sg-control /usr/local/bin/sg-control
 COPY requirements.txt .
 RUN apk add --no-cache libstdc++ ca-certificates && pip install --no-cache-dir -r requirements.txt && sing-box version
-COPY contract.py hardware.py core.py panel.py agent.py test_app.py ./
+COPY contract.py hardware.py core.py panel.py console_ui.py agent.py test_app.py test_console.py ./
 COPY templates templates
 COPY static static
 RUN python -m unittest

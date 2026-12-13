@@ -176,11 +176,14 @@ finish_migration(){
 setup_ufw(){
   local unit=/etc/systemd/system/sg-ufw helper=/usr/local/lib/sg-ufw scope=$1
   if [[ ${SG_UFW:-auto} == off ]]; then remove_ufw "$scope"; return 0; fi
-  if [[ ! -x /usr/sbin/ufw || ! -x /usr/bin/python3 || ! -d /run/systemd/system ]] || ! command -v ss >/dev/null; then
-    echo '未检测到 UFW、python3、ss 或 systemd，跳过端口联动。'; return 0
-  fi
-  if [[ ! -f /etc/sg-ufw/$scope ]] && ! LC_ALL=C /usr/sbin/ufw status | grep -x 'Status: active' >/dev/null; then
-    echo 'UFW 未启用，跳过端口联动。'; return 0
+  if [[ ! -x /usr/sbin/ufw || ! -x /usr/bin/python3 || ! -d /run/systemd/system ]] || ! command -v ss >/dev/null ||
+     systemctl is-active --quiet firewalld.service nftables.service netfilter-persistent.service ||
+     ! LC_ALL=C /usr/sbin/ufw status | grep -x 'Status: active' >/dev/null; then
+    if [[ -f /etc/sg-ufw/$scope && -f $helper ]]; then
+      systemctl disable --now sg-ufw.timer
+      echo '已有联动已暂停，未更改防火墙规则。'
+    fi
+    echo '未使用独立 UFW 或缺少依赖，跳过端口联动。'; return 0
   fi
   [[ -d /usr/local/lib ]] || install -d -m755 /usr/local/lib
   install -d -m700 /etc/sg-ufw
@@ -237,7 +240,25 @@ def read_ports(folder):
     return ports
 
 
-def listeners(text):
+def managed_pid(pid, port, configured):
+    # Match both the executable and the actual configuration directory, including bind mounts.
+    proc = Path('/proc') / pid
+    try:
+        args = (proc / 'cmdline').read_bytes().split(b'\0')
+        if args[1:3] != [b'run',b'-c'] or len(args)<4: return False
+        path = Path(os.fsdecode(args[3]))
+        if path.name not in ('new.json','live.json'): return False
+        base = proc / 'root' if path.is_absolute() else proc / 'cwd'
+        directory = base / str(path.parent).lstrip('/')
+        for scope, ports in configured.items():
+            if port not in ports or not directory.samefile(SOURCES[scope]): continue
+            binary = Path('/opt/singboxgather/native/bin/sing-box') if scope=='agent' else proc/'root/usr/local/bin/sing-box'
+            if (proc/'exe').samefile(binary): return True
+    except OSError: pass
+    return False
+
+
+def listeners(text,configured):
     active, blocked = set(), {22, 8090}
     for line in text.splitlines():
         fields = line.split(None, 6)
@@ -247,7 +268,8 @@ def listeners(text):
         if not port.isdecimal():
             continue
         names = set(re.findall(r'\("([^"]+)"', fields[6] if len(fields) > 6 else ""))
-        if names == {"sing-box"}:
+        pids = re.findall(r"pid=(\d+)",line)
+        if names == {"sing-box"} and pids and all(managed_pid(pid,int(port),configured) for pid in pids):
             if fields[0] == "tcp":
                 active.add(int(port))
         else:
@@ -285,7 +307,14 @@ def plan(status, wanted, active, blocked):
     )
 
 
+def standalone():
+    if not Path('/usr/sbin/ufw').is_file(): return False
+    check=subprocess.run(['systemctl','is-active','--quiet','firewalld.service','nftables.service','netfilter-persistent.service'],timeout=5)
+    return check.returncode in (3,4)
+
+
 def main():
+    if not standalone():return
     status = run("/usr/sbin/ufw", "status")
     if status.startswith("Status: inactive"):
         if not any((ROOT / s).exists() for s in SOURCES):
@@ -296,12 +325,14 @@ def main():
     if not status.startswith("Status: active"):
         raise ValueError("unexpected UFW status")
     wanted = set()
+    configured = {}
     for scope, folder in SOURCES.items():
         if (ROOT / scope).is_file():
-            wanted.update(read_ports(folder))
+            configured[scope]=read_ports(folder)
+            wanted.update(configured[scope])
     if not wanted and TAG not in status:
         return
-    active, blocked = listeners(run("ss", "-H", "-lntup"))
+    active, blocked = listeners(run("ss", "-H", "-lntup"),configured)
     # Do not close the previous rule during a short core restart or rollback.
     missing = wanted - active - blocked
     for p in (ROOT / "panel", ROOT / "agent"):
@@ -517,7 +548,7 @@ wait_native(){
   return 1
 }
 fetch_native_agent(){
-  local base=https://github.com/ElanVoxx/SingboxGather/releases/download/agent-beta.6 file=sg-agent-linux-$arch
+  local base=https://github.com/ElanVoxx/SingboxGather/releases/download/agent-rc.2 file=sg-agent-linux-$arch
   curl -fsSL --retry 3 "$base/$file" -o "$stage/sg-agent"
   curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$stage/checksums"
   local sum

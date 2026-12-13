@@ -24,7 +24,11 @@ curl -fsSL https://raw.githubusercontent.com/ElanVoxx/SingboxGather/main/install
 
 ## 功能介绍
 
-- **UFW 端口联动**：面板本机和远程 VPS 分别执行安装或更新。仅在宿主机已启用 UFW，且具备 systemd、`ss` 和系统 Python 3 时启用。约每 20 秒检查已应用且正在监听的入站端口，按端口同时允许 TCP/UDP；双栈需 UFW 已开启 IPv6。暂停、改端口、删除、卸载后回收专属规则。不接管已有手工规则，不处理云安全组。日志：`journalctl -u sg-ufw.service -n 20`。如需关闭，在宿主机用 `SG_UFW=off bash /root/sg.sh` 执行对应更新。
+- **自定义规则集**：输入名称如 `emby` 和域名（每行一个），保存时编译域名后缀为 SRS。默认私有；勾选公开后，可从 `https://你的域名/share/emby.srs` 匿名下载。编辑重新编译，链接不变；编译失败保留旧版。公开内容可被还原，不要填写敏感域名。删除或关闭分享后不能撤回已下载的副本。
+- **面板设置**：登录有效期、每分钟全站登录尝试上限、HTTPS Cookie、公开下载总开关及空闲心跳间隔。仅在 HTTPS 反代正常工作后启用安全 Cookie。设置和规则集保存在面板挂载目录的 `preferences.json` 与 `rulesets/`，请一并备份。
+- **动态心跳**：新版远程 Agent 默认空闲 30 秒；管理页面打开或保存后的 2 分钟内按 5 秒同步。首次操作最多等一个空闲间隔。可固定为 5 秒。旧 Agent 维持原间隔。
+
+- **UFW 端口联动**：面板本机和远程 VPS 分别执行安装或更新。仅在宿主机已启用 UFW、未检测到活动的 firewalld / nftables.service / netfilter-persistent，且具备 systemd、`ss` 和系统 Python 3 时启用。约每 20 秒检查已应用且正在监听的入站端口，按端口同时允许 TCP/UDP；双栈需 UFW 已开启 IPv6。暂停、改端口、删除、卸载后回收专属规则。不接管已有手工规则，不处理云安全组。日志：`journalctl -u sg-ufw.service -n 20`。如需关闭，在宿主机用 `SG_UFW=off bash /root/sg.sh` 执行对应更新。
 
 - **架构**：管理端 Docker 运行 Go 控制入口、Python 配置与页面服务及独立 PostgreSQL。远程为 Go 原生 Agent，通过 WSS 主动连接，不开放管理端口。用 `systemctl status sg-agent` 查看运行状态，`journalctl -u sg-agent -n 50` 查看日志。
 - **概览**：查看服务器在线情况、节点数量、本机 CPU、内存、磁盘占用和网络速率。

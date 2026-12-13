@@ -164,6 +164,45 @@ def check():
 
     _, home = request("/", dict(csrf=csrf(request("/")[1]), password=password))
     key = csrf(home)
+    assert "ruleForm" in request("/?page=rules")[1]
+    assert "preferences" in request("/?page=settings")[1]
+    assert json.loads(
+        request(
+            "/api/rulesets",
+            dict(csrf=key, slug="emby", domains="okemby.org\nfeimu.tv", public="on"),
+        )[1]
+    )["saved"]
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+        base + "/share/emby.srs", timeout=5
+    ) as download:
+        first = download.read()
+        assert first.startswith(b"SRS")
+        assert "Set-Cookie" not in download.headers
+
+    def update_share(public):
+        html = request("/?page=rules")[1]
+        rev = re.search(r'"revision":\s*"([a-f0-9]+)"', html)[1]
+        result = request(
+            "/api/rulesets",
+            dict(
+                csrf=key, slug="emby", domains="feimu.tv", revision=rev, public=public
+            ),
+        )
+        assert json.loads(result[1])["saved"]
+
+    anonymous = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    update_share("on")
+    with anonymous.open(base + "/share/emby.srs", timeout=5) as download:
+        second = download.read()
+        assert second.startswith(b"SRS") and second != first
+    update_share("off")
+    try:
+        anonymous.open(base + "/share/emby.srs", timeout=5)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 404
+    else:
+        raise AssertionError("private SRS is accessible")
+    print("SRS compilation, anonymous download, replacement and unpublish passed.")
     if os.environ.get("DATABASE_URL"):
         assert "old" in json.loads(request("/api/status")[1])["states"]
     request("/?page=servers", dict(csrf=key, op="local"))

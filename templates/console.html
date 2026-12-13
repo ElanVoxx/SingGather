@@ -1,0 +1,28 @@
+{% if page=='settings' %}
+<section class="pad preferences"><h2>登录与安全</h2>
+{% if request.args.get('saved') %}<p class=notice>设置已保存</p>{% endif %}
+<form action="/api/preferences" method=post>{{action('preferences')}}
+<div class=fields><label>登录有效期<select name=hours>{% for h in [1,4,8,24] %}<option value={{h}} {{'selected' if prefs.hours==h}}>{{h}} 小时</option>{% endfor %}</select></label>
+<label>每分钟登录尝试上限（全站）<select name=attempts>{% for n in [5,10,20] %}<option value={{n}} {{'selected' if prefs.attempts==n}}>{{n}} 次</option>{% endfor %}</select></label></div>
+<label class=check><input type=checkbox name=secure {{'checked' if prefs.secure}}>仅通过 HTTPS 发送登录 Cookie</label><small>使用 Caddy HTTPS 反代后再开启。开启后普通 HTTP 无法登录。</small>
+<h2>Agent 心跳</h2><label>远程空闲间隔<select name=idle>{% for n in [5,15,30,45] %}<option value={{n}} {{'selected' if prefs.idle==n}}>{{n}} 秒{{' · 固定快速' if n==5 else ' · 动态'}}</option>{% endfor %}</select></label>
+<small>进入管理页面或保存配置后 2 分钟内，远程 Agent 每 5 秒同步一次。空闲后首次操作需等待下一次心跳。需要 rc.2 及以上 Agent。</small>
+<h2>公开下载</h2><label class=check><input type=checkbox name=sharing {{'checked' if prefs.sharing}}>允许下载标记为公开的 SRS 文件</label><small>关闭后所有分享链接返回 404。重新启用会恢复原有公开链接。</small>
+<p><button>保存设置</button></p></form></section>
+{% else %}
+<script type="application/json" id=rulesData>{{rule_lists|tojson}}</script>
+{% if not prefs.sharing %}<p class=notice>已在面板设置关闭公开下载。</p>{% endif %}
+<section><div class="pad row"><h2>域名后缀规则集　<small>{{rule_lists|length}} 组</small></h2><small>保存时使用面板的 sing-box 编译</small></div>
+{% if rule_lists %}<div class=scroll><table><thead><tr><th>名称</th><th>域名数</th><th>发布状态</th><th>下载链接</th><th></th></tr></thead><tbody>
+{% for item in rule_lists %}{% set online=item.public and prefs.sharing %}
+<tr><td><b>{{item.name}}</b></td><td>{{item.domains|length}}</td><td><span class="badge {{'' if online else 'gray'}}">{{'公开' if online else '已暂停' if item.public else '私有'}}</span></td>
+<td>{% if online %}<a class=link href="/share/{{item.name}}.srs" download>/share/{{item.name}}.srs</a><button class=link onclick="copyRule(this)">复制链接</button>{% else %}—{% endif %}</td><td><button class=link onclick="editRule({{loop.index0}})">编辑</button><button class=danger onclick="deleteRule({{loop.index0}},this)">删除</button></td></tr>{% endfor %}
+</tbody></table></div>{% else %}<div class=empty><h2>还没有规则集</h2><p>添加域名，保存为可更新的 .srs 订阅文件。</p></div>{% endif %}</section>
+<dialog id=ruleBox>{{close()}}<h2 id=ruleTitle>新增规则集</h2>
+<form id=ruleForm onsubmit="saveRule(event)">{{action('rules')}}<input type=hidden name=revision>
+<label>规则集名称<input name=slug required maxlength=48 pattern="[a-z0-9][a-z0-9_\-]{0,47}" placeholder="emby"></label>
+<label>域名后缀 · 每行一个，包含子域名<textarea name=domains required maxlength=10000 placeholder="okemby.org&#10;feimu.tv" oninput="previewRules()"></textarea></label>
+<div id=rulePreview></div>
+<label class=check><input name=public type=checkbox onchange="previewRules()">公开下载 · 任何人无需登录即可获取全部域名</label><small id=ruleURL></small>
+<p class=error role=alert></p><button>编译并保存</button></form></dialog>
+{% endif %}

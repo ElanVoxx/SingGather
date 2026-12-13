@@ -15,6 +15,9 @@ func TestWebSocket(t *testing.T) {
 			w.WriteHeader(403)
 			return
 		}
+		if r.FormValue("adaptive") == "1" {
+			w.Header().Set("X-SG-Next", "30")
+		}
 		if r.FormValue("rev") == "ok" {
 			w.WriteHeader(204)
 			return
@@ -32,7 +35,7 @@ func TestWebSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.Close()
-	for body, want := range map[string]string{"rev=ok": "{}", "rev=": "{\"config\":{}}"} {
+	for body, want := range map[string]string{"rev=ok&adaptive=1": `{"next":30}`, "rev=ok": "{}", "rev=": "{\"config\":{}}"} {
 		if err = ws.WriteMessage(websocket.TextMessage, []byte(body)); err != nil {
 			t.Fatal(err)
 		}

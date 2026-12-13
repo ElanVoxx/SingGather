@@ -5,6 +5,9 @@
 !core.py
 !agent.py
 !panel.py
+!console_ui.py
+!test_console.py
+!templates/console.html
 !test_app.py
 !templates/
 !templates/index.html

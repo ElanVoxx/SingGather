@@ -56,6 +56,10 @@ func wsHandler(client *http.Client) http.HandlerFunc {
 			switch res.StatusCode {
 			case 204:
 				payload = []byte("{}")
+				switch next := res.Header.Get("X-SG-Next"); next {
+				case "5", "15", "30", "45":
+					payload = []byte(`{"next":` + next + `}`)
+				}
 			case 200:
 			default:
 				return

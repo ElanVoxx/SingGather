@@ -15,6 +15,12 @@ owned = "51231                     ALLOW       Anywhere                   # Sing
 
 
 class Firewall(unittest.TestCase):
+    def test_other_firewall(self):
+        fw["standalone"] = lambda: False
+        fw["run"] = Mock()
+        fw["main"]()
+        fw["run"].assert_not_called()
+
     def test_plan(self):
         plan = fw["plan"]
         self.assertEqual(plan(owned, {51231}, {51231}, set()), ([], [], []))
@@ -36,19 +42,24 @@ class Firewall(unittest.TestCase):
         self.assertEqual(plan("", {1234}, set(), set()), ([], [], []))
 
     def test_sockets(self):
+        fw["managed_pid"] = lambda pid, port, cfg: pid in ("1", "12")
         active, blocked = fw["listeners"](
             """tcp LISTEN 0 4096 *:51231 *:* users:(("sing-box",pid=12,fd=5))
 udp UNCONN 0 0 0.0.0.0:51231 0.0.0.0:* users:(("sing-box",pid=12,fd=6))
 tcp LISTEN 0 128 [::]:2222 [::]:* users:(("sshd",pid=9,fd=3))
-udp UNCONN 0 0 *:4444 *:* users:(("other",pid=15,fd=3))"""
+udp UNCONN 0 0 *:4444 *:* users:(("other",pid=15,fd=3))
+tcp LISTEN 0 64 *:5555 *:* users:(("sing-box",pid=99,fd=6))""",
+            {},
         )
         self.assertEqual(active, {51231})
-        self.assertEqual(blocked, {22, 8090, 2222, 4444})
+        self.assertEqual(blocked, {22, 8090, 2222, 4444, 5555})
 
     @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "Linux only")
     def test_live_only(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d).resolve()
+            fw["standalone"] = lambda: True
+            fw["managed_pid"] = lambda pid, port, cfg: port in cfg["agent"]
             fw["ROOT"] = folder
             fw["SOURCES"] = {"agent": folder}
             (folder / "agent").touch()

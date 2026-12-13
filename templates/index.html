@@ -3,7 +3,7 @@
 <title>SingboxGather · 控制台</title>
 <link rel="stylesheet" href="{{url_for('static',filename='app.css',v=config.APP_VERSION)}}">
 </head><body>
-{% macro icon(i) %}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"><path d="{{ {'logs':'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5','overview':'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','servers':'M3 3h18v7H3z M3 14h18v7H3z M6 6.5h3 M6 17.5h3','nodes':'M9 3h6v6H9z M3 16h6v5H3z M15 16h6v5h-6z M12 9v4 M6 16v-3h12v3','pulse':'M2 12h5l3-8 4 16 3-8h5','exit':'M14 4h6v6 M20 4L10 14 M10 5H4v15h15v-6'}[i] }}"/></svg>{% endmacro %}
+{% macro icon(i) %}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"><path d="{{ {'logs':'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5','rules':'M4 5h16M4 12h16M4 19h16M8 3v4M16 10v4M10 17v4','settings':'M3 7h18M3 17h18M8 4v6M16 14v6','overview':'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','servers':'M3 3h18v7H3z M3 14h18v7H3z M6 6.5h3 M6 17.5h3','nodes':'M9 3h6v6H9z M3 16h6v5H3z M15 16h6v5h-6z M12 9v4 M6 16v-3h12v3','pulse':'M2 12h5l3-8 4 16 3-8h5','exit':'M14 4h6v6 M20 4L10 14 M10 5H4v15h15v-6'}[i] }}"/></svg>{% endmacro %}
 {% macro action(op) %}
 <input type=hidden name=csrf value="{{session.csrf}}">
 <input type=hidden name=op value="{{op}}">{% endmacro %}
@@ -20,7 +20,7 @@
 </form>
 </section>
 {% else %}
-{% set pages={'overview':'概览','servers':'服务器','nodes':'节点','logs':'面板日志'} %}
+{% set pages={'overview':'概览','servers':'服务器','nodes':'节点','rules':'自定义规则集','logs':'面板日志','settings':'面板设置'} %}
 {% set relays=nodes.values()|selectattr('role','eq','relay')|list %}{% set exits=nodes.values()|selectattr('role','eq','exit')|list %}
 {% set online=states|length-states.values()|select('eq','离线')|list|length %}
 <aside>{{brand()}}{% for k,v in pages.items() %}<a href="/?page={{k}}" class="{{'active' if k==page}}">{{icon(k)}}{{v}}</a>{% endfor %}
@@ -30,7 +30,9 @@
 {% macro grip() %}<span class=grip title="拖动排序，松开自动保存"></span>{% endmacro %}
 <div id=sortNotice role=status hidden></div><main><div id=navMessage></div>
 <header><div><small>管理控制台　/　{{pages[page]}}</small><h1>{{pages[page]}}</h1></div><div>
-{% if page=='logs' %}
+{% if page=='rules' %}<button onclick="editRule()">＋ 新增规则集</button>
+{% elif page=='settings' %}
+{% elif page=='logs' %}
 <button class=soft onclick="refreshLogs()">↻ 刷新日志</button>
 {% elif page=='nodes' %}
 <button id=addUrl onclick="showBox('urlBox')">＋ 导入 URL</button>
@@ -89,6 +91,7 @@
 <p class=muted>仅保留本次面板启动以来最近 300 条状态变化，不记录密钥或完整终端输出。日志时间使用浏览器时区。</p>
 </section>
 <section><div class=scroll><table class=logTable><thead><tr><th>时间</th><th>服务器</th><th>级别</th><th>详情</th></tr></thead><tbody id=logRows></tbody></table></div><p class=empty id=logEmpty>正在读取日志…</p></section>
+{% elif page in ('rules','settings') %}{% include 'console.html' %}
 {% elif page!='overview' %}
 {% set group=page %}
 {% set machines=group=='servers' %}{% set total=states|length if machines else relays|length+exits|length %}
