@@ -120,7 +120,7 @@ def remote_sync():
             urlencode(dict(rev=rev, error=error, **report, **addresses())).encode(),
             headers={
                 "Authorization": os.environ["TOKEN"],
-                "User-Agent": "SingboxGather-Agent/1",
+                "User-Agent": "SingGather-Agent/1",
             },
         )
         with client.open(req, timeout=10) as response:
@@ -197,7 +197,7 @@ class Sampler:
         self.worker.start()
 
 
-def main(local_sync=None, local_delay=None):
+def main(local_sync=None, local_delay=None, wake=None):
     os.umask(0o077)
     fetch = local_sync or remote_sync()
     sampler = Sampler()
@@ -356,7 +356,12 @@ def main(local_sync=None, local_delay=None):
             print("Sync:", type(exc).__name__, str(exc), flush=True)
         if local_delay and not error:
             for tick in range(local_delay()):
-                time.sleep(1)
+                if wake is not None:
+                    if wake.wait(1):
+                        wake.clear()
+                        break
+                else:
+                    time.sleep(1)
                 if tick + 1 >= local_delay() or (proc and proc.poll() is not None):
                     break
         else:

@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+base_dir=/opt/singgather
+if [[ -d /opt/singboxgather ]];then
+  [[ ! -e /opt/singgather ]] || { echo '检测到两套数据目录，请先核对安装路径';exit 1; }
+  base_dir=/opt/singboxgather
+fi
+[[ ! -L $base_dir ]] || { echo '安装目录不能是符号链接';exit 1; }
 generated=
 # Use the official stable image as a binary source, not a second daemon.
 core_args=()
@@ -68,11 +74,11 @@ if [[ ${1:-} == --enroll ]]; then
   panel=${2:-}
   ticket=${3:-}
   [[ $panel =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ && $ticket =~ ^code=[A-Za-z0-9_-]{43}$ ]] || { echo '安装参数无效，请在面板重新生成命令'; exit 1; }
-  [[ ! -f /opt/singboxgather/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
-  SG_IMAGE=ghcr.io/elanvoxx/singboxgather:latest
+  [[ ! -f $base_dir/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
+  SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.0
 else
   exec </dev/tty
-  echo 'SingboxGather | 1 面板   2 Agent'
+  echo 'SingGather · 星聚 | 1 面板   2 Agent'
   read -rp '选择服务 [1，0 退出]: ' role
   role=${role:-1}
   [[ $role != 0 ]] || exit 0
@@ -81,12 +87,12 @@ case $role in
   1) service=panel;; 2) service=agent;; *) exit 1;;
 esac
 name=sg-$service
-dir=/opt/singboxgather/$service
-image=singboxgather:local
+dir=$base_dir/$service
+image=singgather:local
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ ${1:-} != --enroll ]]; then
   if [[ $role == 1 ]]; then
-    echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 仅更新 sing-box'
+    echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 仅更新 sing-box   6 备份   7 恢复'
   else
     echo '1 安装 Agent   2 更新 Agent   3 卸载 Agent'
   fi
@@ -94,7 +100,7 @@ if [[ ${1:-} != --enroll ]]; then
   op=${op:-1}
   if [[ $op == 0 ]]; then exec bash "$0"; fi
 fi
-if [[ -z ${SG_IMAGE:-} && ! -f $src/Dockerfile ]]; then SG_IMAGE=ghcr.io/elanvoxx/singboxgather:latest; fi
+if [[ -z ${SG_IMAGE:-} && ! -f $src/Dockerfile ]]; then SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.0; fi
 build(){
   if ! command -v docker >/dev/null; then
     echo '正在安装 Docker；若 dpkg 正忙，将等待最多 300 秒。'
@@ -106,7 +112,16 @@ build(){
     systemctl enable --now docker
   fi
   if [[ -n ${SG_IMAGE:-} ]]; then
-    docker pull "$SG_IMAGE"
+    if ! docker pull "$SG_IMAGE"; then
+      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v1.0.0 && $(uname -m) == x86_64 ]] || return 1
+      local tmpdir archive=singgather-linux-amd64.tar.gz source=https://github.com/ElanVoxx/SingboxGather/releases/download/v1.0.0
+      tmpdir=$(mktemp -d)
+      echo '镜像仓库不可用，改用相同版本的 GitHub Release 离线镜像。'
+      (cd "$tmpdir" && curl -fLsS --retry 3 "$source/SHA256SUMS" -o SHA256SUMS &&
+        curl -fLsS --retry 3 "$source/$archive" -o "$archive" &&
+        sha256sum --check --ignore-missing SHA256SUMS && docker load -i "$archive") || return 1
+      rm -f -- "$tmpdir/$archive" "$tmpdir/SHA256SUMS"; rmdir "$tmpdir"
+    fi
     docker tag "$SG_IMAGE" "$image"
   else
     docker build --pull -t "$image" "$src"
@@ -193,8 +208,9 @@ import json, os, re, stat, subprocess
 from pathlib import Path
 
 ROOT = Path("/etc/sg-ufw")
+BASE = Path("/opt/singboxgather") if Path("/opt/singboxgather").is_dir() else Path("/opt/singgather")
 SOURCES = {
-    "panel": Path("/opt/singboxgather/panel/local"),
+    "panel": BASE / "panel/local",
     "agent": Path("/var/lib/sg-agent"),
 }
 TAG = "SingboxGather-auto"
@@ -252,7 +268,7 @@ def managed_pid(pid, port, configured):
         directory = base / str(path.parent).lstrip('/')
         for scope, ports in configured.items():
             if port not in ports or not directory.samefile(SOURCES[scope]): continue
-            binary = Path('/opt/singboxgather/native/bin/sing-box') if scope=='agent' else proc/'root/usr/local/bin/sing-box'
+            binary = BASE/'native/bin/sing-box' if scope=='agent' else proc/'root/usr/local/bin/sing-box'
             if (proc/'exe').samefile(binary): return True
     except OSError: pass
     return False
@@ -361,7 +377,7 @@ PYUFW
   mv -f "$helper.new" "$helper"
   cat > "$unit.service" <<'SGSERVICE'
 [Unit]
-Description=SingboxGather local UFW reconciliation
+Description=SingGather local UFW reconciliation
 After=ufw.service
 [Service]
 Type=oneshot
@@ -384,7 +400,7 @@ WantedBy=timers.target
 SGTIMER
   chmod 644 "$unit.service" "$unit.timer"
   if [[ $scope == panel ]]; then
-    sed -n 's/^PORT=\([0-9]*\)$/\1/p' /opt/singboxgather/panel/settings > /etc/sg-ufw/panel
+    sed -n 's/^PORT=\([0-9]*\)$/\1/p' $base_dir/panel/settings > /etc/sg-ufw/panel
   else
     touch /etc/sg-ufw/agent
   fi
@@ -404,10 +420,10 @@ remove_ufw(){
 }
 
 native_agent(){
-  local home=/opt/singboxgather/native service=sg-agent.service unitfile=/etc/systemd/system/sg-agent.service
-  local legacy=/opt/singboxgather/agent arch stage mode=$op
+  local home=$base_dir/native service=sg-agent.service unitfile=/etc/systemd/system/sg-agent.service
+  local legacy=$base_dir/agent arch stage mode=$op
   [[ -d /run/systemd/system ]] || { echo '原生 Agent 需要 systemd（推荐 Debian 13）'; return 1; }
-  [[ ! -L /opt/singboxgather && ! -L $home && ! -L $unitfile ]] || return 1
+  [[ ! -L $base_dir && ! -L $home && ! -L $unitfile ]] || return 1
   if [[ -e $unitfile ]] && ! grep -q '^# SingboxGather native$' "$unitfile"; then echo '已存在其他同名服务，未修改'; return 1; fi
   if [[ $mode == 3 ]]; then
     [[ -f $unitfile ]] || { echo '未安装原生 Agent'; return 1; }
@@ -416,7 +432,7 @@ native_agent(){
     systemctl disable --now "$service"
     rm -f -- "$unitfile"
     systemctl daemon-reload
-    rm -rf -- /opt/singboxgather/native /var/lib/sg-agent
+    rm -rf -- "${base_dir:?}/native" /var/lib/sg-agent
     echo '已移除原生 Agent，未修改 Docker 或其他服务';return
   fi
   case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) echo '不支持的架构';return 1;; esac
@@ -463,30 +479,30 @@ native_agent(){
     useradd -r -U -s /usr/sbin/nologin -d /var/lib/sg-agent sg-agent
   fi
   [[ $(id -u sg-agent) != 0 && $(id -gn sg-agent) == sg-agent ]] || return 1
-  if [[ -d /opt/singboxgather ]] && ! runuser -u sg-agent -- test -x /opt/singboxgather;then
-    echo 'sg-agent 无法进入 /opt/singboxgather，请先检查目录权限'; return 1
+  if [[ -d $base_dir ]] && ! runuser -u sg-agent -- test -x $base_dir;then
+    echo 'sg-agent 无法进入安装目录，请先检查目录权限'; return 1
   fi
   if [[ $mode == 1 ]]; then
     token=$(curl -fsS --max-time 20 --data "$ticket" "$panel/install") || { echo '无法兑换凭证，请检查域名或重新生成';return 1; }
     [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]] || return 1
     migrate_host
   fi
-  if [[ ! -d /opt/singboxgather ]]; then install -d -m755 /opt/singboxgather; fi
+  if [[ ! -d $base_dir ]]; then install -d -m755 $base_dir; fi
   install -d -m755 "$home" "$home/bin"
   install -m755 "$stage/sing-box" "$stage/sg-agent" "$home/bin/"
   install -d -m700 -o sg-agent -g sg-agent /var/lib/sg-agent
   printf 'PANEL=%s\nTOKEN=%s\n' "$panel" "$token" > "$home/settings"
-  cat > "$unitfile" <<'UNIT'
+  cat > "$unitfile" <<UNIT
 # SingboxGather native
 [Unit]
-Description=SingboxGather native Agent
+Description=SingGather native Agent
 After=network-online.target
 Wants=network-online.target
 [Service]
 User=sg-agent
 Group=sg-agent
-EnvironmentFile=/opt/singboxgather/native/settings
-ExecStart=/opt/singboxgather/native/bin/sg-agent
+EnvironmentFile=$base_dir/native/settings
+ExecStart=$base_dir/native/bin/sg-agent
 WorkingDirectory=/var/lib/sg-agent
 StateDirectory=sg-agent
 StateDirectoryMode=0700
@@ -548,7 +564,7 @@ wait_native(){
   return 1
 }
 fetch_native_agent(){
-  local base=https://github.com/ElanVoxx/SingboxGather/releases/download/agent-rc.2 file=sg-agent-linux-$arch
+  local base=https://github.com/ElanVoxx/SingboxGather/releases/download/v1.0.0 file=sg-agent-linux-$arch
   curl -fsSL --retry 3 "$base/$file" -o "$stage/sg-agent"
   curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$stage/checksums"
   local sum
@@ -594,7 +610,7 @@ fi
 
 # PostgreSQL is reachable only through the private Unix socket mount.
 database(){
-  local db=/opt/singboxgather/postgres
+  local db=$base_dir/postgres
   install -d -m700 "$db"
   if [[ ! -d $db/socket ]];then install -d -m700 "$db/socket";fi
   if [[ ! -s $db/env ]];then
@@ -626,10 +642,13 @@ password(){
   printf '%s\n' "$pass" | docker run --rm -i -v "$dir:/app/data" "$1" python panel.py password
 }
 launch(){
+  local database_name=sgcontrol
+  if [[ -f $dir/db-name ]];then database_name=$(cat "$dir/db-name");fi
+  [[ $database_name =~ ^sgcontrol(_[a-zA-Z0-9]{8})?$ ]] || return 1
   docker run -d --name "$1" --restart always "${core_args[@]}" --network host \
     --security-opt no-new-privileges --cap-drop ALL --cap-add NET_BIND_SERVICE \
-    --env-file "$dir/settings" -e 'DATABASE_URL=host=/sg-db user=sgcontrol dbname=sgcontrol sslmode=disable' \
-    -v /opt/singboxgather/postgres/socket:/sg-db:ro -v "$dir:/app/data" "$image" sg-control || return 1
+    --env-file "$dir/settings" -e "DATABASE_URL=host=/sg-db user=sgcontrol dbname=$database_name sslmode=disable" \
+    -v $base_dir/postgres/socket:/sg-db:ro -v "$dir:/app/data" "$image" || return 1
   for ((i=0;i<25;i++));do
     if docker exec "$1" python -c 'import os,urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open("http://127.0.0.1:"+os.environ["PORT"]+"/healthz",timeout=4).close()' 2>/dev/null; then return 0;fi
     sleep 2
@@ -645,8 +664,8 @@ replace_service(){
     return 1
   fi
   # Reserve the backup name before stopping the working container.
-  docker rename "$old_id" "$backup_name"
-  if ! docker stop "$old_id"; then
+  docker rename "$old_id" "$backup_name" || return 1
+  if [[ ${restoring:-0} != 1 ]] && ! docker stop "$old_id"; then
     docker rename "$old_id" "$name"
     return 1
   fi
@@ -657,11 +676,69 @@ replace_service(){
   echo '新容器未就绪，正在恢复旧容器' >&2
   docker rm -f "$candidate" >/dev/null 2>&1 || true
   docker rename "$old_id" "$name"
-  docker start "$old_id"
+  if [[ ${restoring:-0} != 1 ]]; then docker start "$old_id"; fi
   return 1
 }
 
+# Backups are local, contain credentials, and never include PostgreSQL's raw files.
+backup_panel(){
+  local out was_running database_name=sgcontrol
+  if [[ -f $dir/db-name ]];then database_name=$(cat "$dir/db-name");fi
+  [[ $database_name =~ ^sgcontrol(_[a-zA-Z0-9]{8})?$ ]] || return 1
+  [[ -f $dir/auth.json && -f $dir/settings ]] || { echo '未找到面板数据';return 1; }
+  install -d -m700 /var/backups/singgather
+  out=$(mktemp -d /var/backups/singgather/snapshot-XXXXXXXX)
+  was_running=$(docker inspect -f '{{.State.Running}}' "$name")
+  if [[ $was_running == true ]];then docker stop "$name" >/dev/null; fi
+  if ! (set -e; docker exec sg-postgres pg_dump -U sgcontrol -d "$database_name" -Fc > "$out/control.dump" &&
+    docker exec -i sg-postgres pg_restore --list < "$out/control.dump" >/dev/null &&
+    tar -C "$dir" -czf "$out/panel.tgz" . &&
+    cd "$out" && sha256sum control.dump panel.tgz > SHA256SUMS);then
+    if [[ $was_running == true ]];then docker start "$name" >/dev/null;fi
+    echo '备份未完成，请检查磁盘及数据库';return 1
+  fi
+  if [[ $was_running == true ]];then docker start "$name" >/dev/null;fi
+  echo "已备份到 $out（含密钥，请妥善保管）"
+}
+restore_panel(){
+  local input staging previous target
+  read -rp '本机备份目录名称（snapshot-...）：' input
+  [[ $input =~ ^snapshot-[[:alnum:]]{8}$ ]] || return 1
+  input=/var/backups/singgather/$input
+  [[ -d $input && ! -L $input && -f $input/SHA256SUMS ]] || return 1
+  (cd "$input" && sha256sum -c SHA256SUMS)
+  read -rp '将替换面板数据，请确认备份来自本人，输入 RESTORE：' confirm
+  [[ $confirm == RESTORE ]] || return 1
+  staging=$(mktemp -d "$base_dir/restore-XXXXXXXX")
+  tar --no-same-owner -xzf "$input/panel.tgz" -C "$staging"
+  [[ -f $staging/auth.json && -f $staging/settings && ! -L $staging/settings && ! -L $staging/auth.json ]] || return 1
+  target=$(docker inspect -f '{{.Image}}' "$name")
+  backup_panel
+  local db_name=sgcontrol_${staging: -8} restoring=1 bin
+  docker exec sg-postgres createdb -U sgcontrol "$db_name"
+  docker exec -i sg-postgres pg_restore -U sgcontrol --exit-on-error --no-owner -d "$db_name" < "$input/control.dump"
+  docker exec sg-postgres psql -U sgcontrol -d "$db_name" -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM sg_state'
+  printf '%s\n' "$db_name" > "$staging/db-name"
+  previous="$base_dir/previous-${staging: -8}"
+  [[ ! -e $previous ]] || return 1
+  image=$target
+  bin=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/usr/local/bin/sing-box"}}{{.Source}}{{end}}{{end}}' "$name")
+  if [[ -n $bin ]]; then
+    [[ $bin == "$dir"/sing-box-* && -f $bin ]] || return 1
+    install -m755 "$bin" "$staging/${bin##*/}"
+    core_args=(-v "$bin:/usr/local/bin/sing-box:ro")
+  fi
+  docker stop "$name" >/dev/null
+  if ! mv -- "$dir" "$previous";then docker start "$name";return 1;fi
+  if ! mv -- "$staging" "$dir";then mv -- "$previous" "$dir";docker start "$name";return 1;fi
+  if replace_service;then echo "恢复完成，原数据库未覆盖，原面板保留在 $previous";return;fi
+  mv -- "$dir" "$staging"; mv -- "$previous" "$dir"
+  docker start "$name";echo '恢复失败，已切回原数据';return 1
+}
+
 case $op in
+  6) backup_panel;;
+  7) restore_panel;;
   1)
     [[ ! -f $dir/settings ]] || { echo '已安装，请使用更新'; exit 1; }
     build
@@ -692,7 +769,7 @@ case $op in
         docker run --rm --network host "${core_args[@]}" -v "$dir:/app/data:ro" "$image" sing-box check -c "/app/data/$config"
       fi
     else
-      if [[ -d $src/.git ]]; then git -C "$src" pull --ff-only; fi
+      if [[ -d $src/.git && -z ${SG_IMAGE:-} ]]; then git -C "$src" pull --ff-only; fi
       build
       keep_core
     fi
@@ -704,12 +781,12 @@ case $op in
     [[ $yes == DELETE ]] || exit 1
     docker info >/dev/null
     if docker inspect "$name" >/dev/null 2>&1; then docker rm -f "$name"; fi
-    [[ ! -L /opt/singboxgather && ! -L $dir ]] || exit 1
+    [[ ! -L $base_dir && ! -L $dir ]] || exit 1
     if docker inspect sg-postgres >/dev/null 2>&1;then
       [[ $(docker inspect -f '{{index .Config.Labels "sg.managed"}}' sg-postgres) == postgres ]] || exit 1
       docker rm -f sg-postgres
     fi
-    rm -rf -- /opt/singboxgather/panel /opt/singboxgather/postgres
+    rm -rf -- "${base_dir:?}/panel" "${base_dir:?}/postgres"
     docker image rm "$image" 2>/dev/null || true;;
   4)
     [[ $role == 1 ]] || { echo '仅面板支持'; exit 1; }
@@ -719,6 +796,6 @@ case $op in
 esac
 if [[ $op == 3 ]]; then remove_ufw panel; fi
 if [[ -n ${generated:-} ]]; then printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"; fi
-if [[ $op == 1 || $op == 2 ]]; then setup_ufw panel; fi
+if [[ $op == 1 || $op == 2 || $op == 7 ]]; then setup_ufw panel; fi
 echo '完成'
 

@@ -1,6 +1,6 @@
-# SingboxGather
+# <img src="docs/brand/icon-192.png" width="40" alt=""> SingGather · 星聚
 
-一个面向 Linux VPS 的轻量 sing-box 管理面板。在同一处管理本机和远程服务器，配置直连、中转和落地节点，发布自定义 SRS 规则集。
+原名 SingboxGather。一个面向 Linux VPS 的轻量 sing-box 管理面板。在同一处管理本机和远程服务器，配置直连、中转和落地节点，发布自定义 SRS 规则集。
 
 ## 安装
 
@@ -12,7 +12,7 @@
 
 ```bash
 apt-get update && apt-get install -y curl ca-certificates
-curl -fsSL https://raw.githubusercontent.com/ElanVoxx/SingboxGather/main/install.sh -o /root/sg.sh && bash /root/sg.sh
+curl -fsSL https://github.com/ElanVoxx/SingboxGather/releases/download/v1.0.0/install.sh -o /root/sg.sh && bash /root/sg.sh
 ```
 
 选择 **1 面板 → 1 完整安装**。端口和密码都可以直接回车，默认端口为 `8090`，随机生成的密码只显示一次。
@@ -32,7 +32,7 @@ panel.example.com {
 - **面板本机**：点击「启用本机」，无需另装 Agent。
 - **远程 VPS**：在「服务器 → 添加服务器」复制一次性安装命令，通过 SSH 登录目标机执行。若已有 sing-box，请先备份；接管不会导入原有线路。
 
-更新时，在对应主机重新下载并运行上面的脚本。面板选 **1 → 2**，远程 Agent 选 **2 → 2**，均保留现有 sing-box 版本。旧版迁移与备份见[升级说明](BETA.md#升级前)。
+更新时，在对应主机重新下载并运行上面的脚本。面板选 **1 → 2**，远程 Agent 选 **2 → 2**，均保留现有 sing-box 版本。升级前先备份。新装默认使用 `/opt/singgather`，老版本保留原目录。详见[迁移与回滚](docs/upgrade.md)。
 
 ## 功能
 
@@ -40,7 +40,7 @@ panel.example.com {
 - **节点**：管理 VLESS-REALITY 和 SS2022，按服务器分组、拖动排序，复制 Sub-Store 链接。
 - **中转**：保留直连，另开端口走指定落地。支持导入 SS2022、SOCKS5 出口，显示延迟趋势。
 - **规则集**：混填域名、IP 和 CIDR，自动编译为 `.srs`。默认私有，公开后可通过固定链接下载。
-- **面板设置**：调整登录有效期、登录限速、Agent 心跳和公开下载权限。
+- **面板设置**：调整登录有效期、登录限速、Agent 心跳和公开下载权限。新版 Agent 支持配置变更即时通知，断线重连后自动补发。
 
 > 已启用 UFW 且满足联动条件时，安装脚本会配置节点端口自动放行与回收。若需自行管理防火墙，运行脚本时使用 `SG_UFW=off bash /root/sg.sh`。
 

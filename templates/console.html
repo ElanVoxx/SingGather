@@ -6,7 +6,7 @@
 <label>每分钟登录尝试上限（全站）<select name=attempts>{% for n in [5,10,20] %}<option value={{n}} {{'selected' if prefs.attempts==n}}>{{n}} 次</option>{% endfor %}</select></label></div>
 <label class=check><input type=checkbox name=secure {{'checked' if prefs.secure}}>仅通过 HTTPS 发送登录 Cookie</label><small>使用 Caddy HTTPS 反代后再开启。开启后普通 HTTP 无法登录。</small>
 <h2>Agent 心跳</h2><label>远程空闲间隔<select name=idle>{% for n in [5,15,30,45] %}<option value={{n}} {{'selected' if prefs.idle==n}}>{{n}} 秒{{' · 固定快速' if n==5 else ' · 动态'}}</option>{% endfor %}</select></label>
-<small>进入管理页面或保存配置后 2 分钟内，远程 Agent 每 5 秒同步一次。空闲后首次操作需等待下一次心跳。需要 rc.2 及以上 Agent。</small>
+<small>新版 Agent 收到配置变更通知后立即同步。心跳用于在线检测和断线补发；旧版仍会定时拉取。</small>
 <h2>公开下载</h2><label class=check><input type=checkbox name=sharing {{'checked' if prefs.sharing}}>允许下载标记为公开的 SRS 文件</label><small>关闭后所有分享链接返回 404。重新启用会恢复原有公开链接。</small>
 <p><button>保存设置</button></p></form></section>
 {% else %}

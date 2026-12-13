@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,7 @@ func wsHandler(client *http.Client) http.HandlerFunc {
 			return
 		}
 		defer c.Close()
+		defer changes.set(c, false)
 		c.SetReadLimit(16384)
 		for {
 			c.SetReadDeadline(time.Now().Add(60 * time.Second))
@@ -63,6 +65,9 @@ func wsHandler(client *http.Client) http.HandlerFunc {
 			case 200:
 			default:
 				return
+			}
+			if values, err := url.ParseQuery(string(body)); err == nil && values.Get("push") == "1" {
+				changes.set(c, true)
 			}
 			c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if c.WriteMessage(websocket.TextMessage, payload) != nil {
@@ -111,6 +116,9 @@ func openStore(dsn string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
+	if err = migrate(ctx, db); err != nil {
+		return nil, err
+	}
 	return db, nil
 }
 func stateHandler(db *sql.DB) http.HandlerFunc {
@@ -133,10 +141,11 @@ func stateHandler(db *sql.DB) http.HandlerFunc {
 				http.Error(w, "invalid state", 400)
 				return
 			}
-			if _, err = db.ExecContext(ctx, `UPDATE sg_state SET nodes=$1 WHERE id=1`, string(body)); err != nil {
+			if _, err = db.ExecContext(ctx, `SELECT sg_replace($1::json)`, string(body)); err != nil {
 				http.Error(w, "storage failed", 503)
 				return
 			}
+			changes.notify()
 			w.WriteHeader(204)
 		default:
 			w.WriteHeader(405)
@@ -148,7 +157,7 @@ func main() {
 	if port == "" {
 		port = "8090"
 	}
-	dir, err := os.MkdirTemp("", "sg-control-")
+	dir, err := os.MkdirTemp("", "sg-server-")
 	if err != nil {
 		log.Fatal(err)
 	}

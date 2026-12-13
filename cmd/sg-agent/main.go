@@ -18,7 +18,8 @@ import (
 	"time"
 )
 
-const core = "/opt/singboxgather/native/bin/sing-box"
+var core = "/opt/singgather/native/bin/sing-box"
+
 const live = "live.json"
 const candidate = "new.json"
 const ready = "/run/sg-agent/ready"
@@ -195,7 +196,7 @@ func (e *engine) report() url.Values {
 	} else if e.failure != "" {
 		state = "failed"
 	}
-	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}, "probe": {"1"}, "adaptive": {"1"}}
+	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}, "probe": {"1"}, "adaptive": {"1"}, "push": {"1"}, "agent_version": {"1.0.0"}}
 	if state == "running" && e.failure == "" {
 		e.probes.report(f, e.rev)
 	}
@@ -267,6 +268,9 @@ func main() {
 	u.Path = "/agent/ws"
 	u.RawQuery = ""
 	u.Fragment = ""
+	if _, err := os.Stat(core); os.IsNotExist(err) {
+		core = "/opt/singboxgather/native/bin/sing-box"
+	}
 	v, err := exec.Command(core, "version").Output()
 	if err != nil || len(strings.Fields(string(v))) < 3 {
 		log.Fatal("missing sing-box")
@@ -277,25 +281,26 @@ func main() {
 	os.Remove(ready)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	var c *websocket.Conn
+	var c *stream
+	defer func() {
+		if c != nil {
+			c.Close()
+		}
+	}()
 	for ctx.Err() == nil {
 		wait := 10 * time.Second
 		if c == nil {
 			dial := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-			c, _, err = dial.DialContext(ctx, u.String(), http.Header{"Authorization": {token}})
+			conn, _, err := dial.DialContext(ctx, u.String(), http.Header{"Authorization": {token}})
 			if err != nil {
 				log.Print("WSS: ", err)
+			} else {
+				c = watch(conn)
 			}
 		}
+		var wake, closed <-chan struct{}
 		if c != nil {
-			c.SetReadLimit(4 << 20)
-			c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			err = c.WriteMessage(websocket.TextMessage, []byte(e.report().Encode()))
-			var data []byte
-			if err == nil {
-				c.SetReadDeadline(time.Now().Add(15 * time.Second))
-				_, data, err = c.ReadMessage()
-			}
+			data, err := c.exchange([]byte(e.report().Encode()))
 			if delay := nextHeartbeat(data); delay > 0 && err == nil {
 				wait = delay
 				data = []byte("{}")
@@ -314,9 +319,17 @@ func main() {
 				}
 			}
 		}
+		if c != nil {
+			wake, closed = c.wake, c.closed
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake:
+			continue
+		case <-closed:
+			c = nil
+			continue
 		case <-e.done:
 			e.done = nil
 			e.proc = nil

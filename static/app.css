@@ -61,7 +61,7 @@ button:disabled { opacity: .52; cursor: not-allowed; }
 body { margin: 0; background: var(--bg); color: var(--main); font: 14px/1.55 system-ui, 'Microsoft Yahei', sans-serif; }
 aside { position: fixed; inset: 0 auto 0 0; display: flex; flex-direction: column; padding: 20px 12px; width: 206px; background: #fff; color: #606979; border-right: 1px solid var(--line); gap: 4px; }
 .brand { display: flex; align-items: center; letter-spacing: -.6px; font-weight: 700; color: #101318; font-size: 16px; gap: 9px; margin: 0 7px 26px; }
-.logo { font: bold 16px/1.4 monospace; background: #161920; color: white; font-size: 13px; border-radius: 5px; padding: 4px 6px; }
+.logo { display:block; flex:none;}
 aside a { position: relative; padding: 9px 12px; font-size: 14px; font-weight: 500; border-radius: 5px; }
 aside a:hover, aside a.active { background: #eeeff2; color: #111; }
 aside a.active:before { content: ''; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; background: #111; border-radius: 2px; }

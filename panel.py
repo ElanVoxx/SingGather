@@ -35,7 +35,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="1.0.0-rc.3",
+    APP_VERSION="1.0.0",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -44,6 +44,7 @@ root = Path("data")
 root.mkdir(exist_ok=True)
 store = root / "nodes.json"
 lock = threading.Lock()
+local_changed = threading.Event()
 status = {}
 addresses = {}
 cores = {}
@@ -122,7 +123,7 @@ def enrollment_command(url, code):
     # The panel supplies only a ticket; the operator obtains the installer from the repository.
     return (
         "(set -e; umask 077; f=$(mktemp); trap 'rm -f -- \"$f\"' EXIT; "
-        'curl -fsS https://raw.githubusercontent.com/ElanVoxx/SingboxGather/main/install.sh -o "$f"; '
+        'curl -fsSL https://github.com/ElanVoxx/SingboxGather/releases/download/v1.0.0/install.sh -o "$f"; '
         'set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; '
         f'"$@" "$f" --enroll {endpoint(url)} code={code})'
     )
@@ -168,6 +169,7 @@ def save(path, data):
     if path == store and os.environ.get("SG_STORE_SOCKET"):
         store_request("PUT", json.dumps(data).encode())
         _snapshot.cache_clear()
+        local_changed.set()
         return
     tmp = path.with_suffix(".tmp")
     try:
@@ -247,6 +249,10 @@ def headers(r):
     if request.endpoint != "static":
         r.headers["Cache-Control"] = "no-store"
     r.headers["X-Frame-Options"] = "DENY"
+    r.headers["Content-Security-Policy"] = (
+        "base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"
+    )
+    r.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
     return r
@@ -305,6 +311,7 @@ def heartbeat(nodes, id, rev, error, report=None):
     if state in ("paused", "running", "failed", "starting"):
         cores[id] = dict(
             state=state,
+            agent_version=report.get("agent_version", "")[:24],
             probe=report.get("probe") == "1",
             version=report.get("version", "")[:48],
             runtime=(
@@ -451,6 +458,7 @@ def supervise_local():
                 agent.main(
                     local_sync,
                     lambda: 3 if console.delay() == 5 else min(15, console.delay()),
+                    local_changed,
                 )
                 for name in ("live.json", "new.json", "paused"):
                     (root / "local" / name).unlink(missing_ok=True)
@@ -806,7 +814,7 @@ def check_core():
         abort(403)
     req = Request(
         "https://api.github.com/repos/SagerNet/sing-box/releases/latest",
-        headers={"User-Agent": "SingboxGather"},
+        headers={"User-Agent": "SingGather"},
     )
     try:
         with urlopen(req, timeout=8) as response:
@@ -828,10 +836,11 @@ def health():
     # Check data loading, templates and assets without exposing any server details.
     with lock:
         snapshot()
-    for template in ("index.html", "dialogs.html", "monitor.html"):
+    for template in ("index.html", "dialogs.html", "monitor.html", "console.html"):
         app.jinja_env.get_template(template)
     if not all(
-        (Path(app.static_folder) / name).is_file() for name in ("app.js", "app.css")
+        (Path(app.static_folder) / name).is_file()
+        for name in ("app.js", "app.css", "icon.svg", "icon-192.png")
     ):
         abort(503)
     return "", 204

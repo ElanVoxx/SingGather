@@ -1,13 +1,15 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SingboxGather · 控制台</title>
+<title>SingGather · 星聚</title>
+<link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
 <link rel="stylesheet" href="{{url_for('static',filename='app.css',v=config.APP_VERSION)}}">
 </head><body>
 {% macro icon(i) %}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.8"><path d="{{ {'logs':'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5','rules':'M4 5h16M4 12h16M4 19h16M8 3v4M16 10v4M10 17v4','settings':'M3 7h18M3 17h18M8 4v6M16 14v6','overview':'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','servers':'M3 3h18v7H3z M3 14h18v7H3z M6 6.5h3 M6 17.5h3','nodes':'M9 3h6v6H9z M3 16h6v5H3z M15 16h6v5h-6z M12 9v4 M6 16v-3h12v3','pulse':'M2 12h5l3-8 4 16 3-8h5','exit':'M14 4h6v6 M20 4L10 14 M10 5H4v15h15v-6'}[i] }}"/></svg>{% endmacro %}
 {% macro action(op) %}
 <input type=hidden name=csrf value="{{session.csrf}}">
 <input type=hidden name=op value="{{op}}">{% endmacro %}
-{% macro brand() %}<div class=brand><span class=logo>SG</span>SingboxGather</div>{% endmacro %}
+{% macro brand() %}<div class=brand><img class=logo src="/static/icon.svg" alt="" width=30 height=30>SingGather</div>{% endmacro %}
 {% macro close() %}
 <button class=close aria-label="关闭" onclick="this.closest('dialog').close()">×</button>{% endmacro %}
 {% macro name() %}名称

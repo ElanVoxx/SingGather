@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWebSocket(t *testing.T) {
@@ -43,6 +44,26 @@ func TestWebSocket(t *testing.T) {
 		if err != nil || string(data) != want {
 			t.Fatal(string(data), err)
 		}
+	}
+	wake := make(chan struct{}, 1)
+	ws.SetPingHandler(func(text string) error {
+		if text == "sync" {
+			wake <- struct{}{}
+		}
+		return nil
+	})
+	if err = ws.WriteMessage(websocket.TextMessage, []byte("rev=ok&push=1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = ws.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+	go ws.ReadMessage()
+	changes.notify()
+	select {
+	case <-wake:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing push")
 	}
 }
 

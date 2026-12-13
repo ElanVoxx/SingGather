@@ -975,7 +975,12 @@ class Cases(unittest.TestCase):
     def test_release_assets(self):
         client = panel.app.test_client()
         self.assertEqual(client.get("/healthz").status_code, 204)
-        for path in ("/static/app.js", "/static/app.css"):
+        for path in (
+            "/static/app.js",
+            "/static/app.css",
+            "/static/icon.svg",
+            "/static/icon-192.png",
+        ):
             with client.get(path) as r:
                 self.assertEqual(r.status_code, 200)
                 self.assertTrue(r.headers.get("ETag"))

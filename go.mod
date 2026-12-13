@@ -1,4 +1,4 @@
-module github.com/ElanVoxx/SingboxGather
+module github.com/ElanVoxx/SingGather
 
 go 1.25.0
 

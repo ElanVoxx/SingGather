@@ -102,7 +102,7 @@ def test_native(token, key):
 
     threading.Thread(target=bridge, daemon=True).start()
     Path("/run/sg-agent").mkdir(parents=True, exist_ok=True)
-    binary = Path("/opt/singboxgather/native/bin/sing-box")
+    binary = Path("/opt/singgather/native/bin/sing-box")
     binary.parent.mkdir(parents=True, exist_ok=True)
     binary.symlink_to(shutil.which("sing-box"))
     env = dict(
@@ -120,6 +120,7 @@ def test_native(token, key):
             return json.loads(request("/api/status")[1])["cores"]
 
         remote = next(k for k, v in status().items() if v["runtime"] == "Go · WSS")
+        start = time.monotonic()
         # A non-local advertised IP must not be passed to bind(2).
         request(
             "/?page=nodes",
@@ -140,6 +141,9 @@ def test_native(token, key):
             return current and current["config"]["inbounds"]
 
         wait_for(current_listeners)
+        assert (
+            time.monotonic() - start < 4.9
+        ), "Agent did not wake on configuration change"
         assert current_listeners()[0]["listen"] == "0.0.0.0"
         for cmd, state in [("pause", "paused"), ("resume", "running")]:
             request("/?page=servers", dict(csrf=key, op="control", cmd=cmd, id=remote))
@@ -288,7 +292,7 @@ if __name__ == "__main__":
     if os.environ.get("DATABASE_URL"):
         with open("data/nodes.json", "w") as f:
             json.dump({"old": dict(role="agent", name="legacy")}, f)
-    with subprocess.Popen(["sg-control"]) as server:
+    with subprocess.Popen(["sg-server"]) as server:
         try:
             check()
         finally:

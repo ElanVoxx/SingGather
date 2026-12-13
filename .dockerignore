@@ -16,9 +16,11 @@
 !static/
 !static/app.css
 !static/app.js
+!static/icon.svg
+!static/icon-192.png
 
 !go.mod
 !go.sum
 !cmd/
-!cmd/sg-control/
-!cmd/sg-control/*.go
+!cmd/sg-server/
+!cmd/sg-server/*.go

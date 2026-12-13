@@ -13,14 +13,14 @@ jobs:
           go-version: '1.25.x'
       - name: Test control plane and build static Linux agents
         run: |
-          go test ./...
+          go test -race ./...
           go vet ./...
           node --check static/app.js
           python3 ci/test_ufw.py
           sed -n "/<<'SGSERVICE'/,/^SGSERVICE$/p" install.sh | sed '1d;$d;s|^ExecStart=.*|ExecStart=/bin/true|' > /tmp/sg-ufw.service
           sed -n "/<<'SGTIMER'/,/^SGTIMER$/p" install.sh | sed '1d;$d' > /tmp/sg-ufw.timer
           systemd-analyze verify /tmp/sg-ufw.service /tmp/sg-ufw.timer
-          sed -n '/^# SingboxGather native$/,/^UNIT$/p' install.sh | sed '$d' | sed 's|^ExecStart=.*|ExecStart=/bin/true|' > /tmp/sg-agent.service
+          sed -n '/^# SingboxGather native$/,/^UNIT$/p' install.sh | sed '$d' | sed 's|^ExecStart=.*|ExecStart=/bin/true|;s|^EnvironmentFile=.*|EnvironmentFile=-/tmp/sg-test-env|' > /tmp/sg-agent.service
           systemd-analyze verify /tmp/sg-agent.service
           mkdir -p dist
           for arch in amd64 arm64; do
@@ -41,15 +41,18 @@ jobs:
           for i in $(seq 1 40); do docker exec pg pg_isready -U sgcontrol && break; sleep 1; done
           docker run --rm -i --network none --cap-drop ALL -v "$PWD/dist:/tests:ro" -v sg-socket:/sg-db:ro -e 'DATABASE_URL=host=/sg-db user=sgcontrol dbname=sgcontrol sslmode=disable' -e SG_DISPOSABLE_TEST=yes sg python - < ci/smoke.py
           docker exec pg psql -U sgcontrol -c 'SELECT 1 FROM sg_state WHERE id=1'
-      - name: Publish verified native Agent binaries
-        if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify database backup, restore and rollback view
         run: |
-          if ! gh release view agent-rc.2 >/dev/null 2>&1; then
-            gh release create agent-rc.2 --prerelease --target "$GITHUB_SHA" --title 'Native Agent · rc.2' --notes 'Linux systemd, amd64 / arm64. Verify SHA256SUMS before installation.' dist/sg-agent-linux-* dist/SHA256SUMS
-          fi
-      - if: github.ref == 'refs/heads/main'
+          docker exec pg pg_dump -U sgcontrol -Fc sgcontrol > /tmp/sg-roundtrip.dump
+          docker exec pg createdb -U sgcontrol restored
+          docker exec -i pg pg_restore -U sgcontrol --no-owner --exit-on-error -d restored < /tmp/sg-roundtrip.dump
+          docker exec pg psql -U sgcontrol -d restored -v ON_ERROR_STOP=1 -c 'UPDATE sg_state SET nodes=nodes WHERE id=1'
+          test "$(docker exec pg psql -U sgcontrol -d restored -Atc 'SELECT count(*) FROM sg_servers')" -ge 2
+          test "$(docker exec pg psql -U sgcontrol -d restored -Atc 'SELECT count(*) FROM sg_nodes')" -ge 1
+          for db in sgcontrol restored; do docker exec pg psql -U sgcontrol -d "$db" -Atc 'SELECT nodes::text FROM sg_state WHERE id=1' | sha256sum > "/tmp/$db.sha"; done
+          cmp /tmp/sgcontrol.sha /tmp/restored.sha
+      - name: Publish SingGather images
+        if: github.ref == 'refs/heads/main'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -57,9 +60,22 @@ jobs:
           export DOCKER_CONFIG
           trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          image=ghcr.io/${GITHUB_REPOSITORY,,}
-          for tag in "$GITHUB_SHA" latest; do
+          image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/singgather
+          tags=("$GITHUB_SHA" latest)
+          existing=$(git ls-remote --tags origin refs/tags/v1.0.0)
+          if [[ -z $existing ]]; then tags+=(v1.0.0); fi
+          for tag in "${tags[@]}"; do
             docker tag sg "$image:$tag"
-            echo "Publishing $image:$tag"
             docker push --platform linux/amd64 "$image:$tag"
           done
+      - name: Publish SingGather v1.0.0
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view v1.0.0 >/dev/null 2>&1; then
+            cp install.sh dist/
+            docker save ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/singgather:v1.0.0 | gzip -1 > dist/singgather-linux-amd64.tar.gz
+            (cd dist && sha256sum sg-agent-linux-* singgather-linux-amd64.tar.gz install.sh > SHA256SUMS)
+            gh release create v1.0.0 --target "$GITHUB_SHA" --title 'SingGather · 星聚 v1.0.0' --notes-file docs/release-v1.md dist/sg-agent-linux-* dist/SHA256SUMS dist/install.sh dist/singgather-linux-amd64.tar.gz
+          fi
