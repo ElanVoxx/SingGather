@@ -27,13 +27,14 @@ from core import (
     edit_credentials,
     external,
     share_url,
+    route_key,
     source_for,
     split_link,
 )
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="0.1.0-beta.6",
+    APP_VERSION="0.1.0-beta.7",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -478,6 +479,7 @@ def change(nodes, f):
         nodes[id]["name"] = name
         return
     new_source = ""
+    via = None
     if op == "route":
         entry = nodes[f["id"]]
         target = f["target"]
@@ -489,6 +491,33 @@ def change(nodes, f):
             )
         ):
             raise ValueError("请选择其他服务器上的落地节点")
+        if target and ("exit_host" in f or "exit_port" in f):
+            base = nodes[target]["outbound"]
+            host = f.get("exit_host", "").strip()
+            raw_port = f.get("exit_port", "").strip()
+            if not raw_port.isdecimal() or not 1 <= int(raw_port) <= 65535:
+                raise ValueError("请填写有效的落地端口")
+            port = int(raw_port)
+            if host != base["server"]:
+                try:
+                    address = ip_address(host)
+                except ValueError:
+                    raise ValueError("请填写有效的落地 IP") from None
+                if (
+                    address.is_unspecified
+                    or address.is_multicast
+                    or getattr(address, "ipv4_mapped", None)
+                    or "%" in host
+                ):
+                    raise ValueError("请填写有效的落地 IP")
+                if (
+                    nodes[target].get("agent")
+                    and address.version != ip_address(base["server"]).version
+                ):
+                    raise ValueError("落地 IP 必须与落地节点的监听地址族一致")
+                host = str(address)
+            if (host, port) != (base["server"], base["server_port"]):
+                via = dict(server=host, server_port=port)
         source = f.get("source", "").strip()
         if target and nodes[target].get("agent"):
             dest = nodes[target]
@@ -504,6 +533,7 @@ def change(nodes, f):
             source = ""
         mode = f.get("mode", "replace")
         if mode == "replace":
+            entry["via"] = via
             entry["source"] = source
             entry["target"] = target
             return
@@ -520,7 +550,10 @@ def change(nodes, f):
             agent=entry["agent"],
             role="relay",
             target=target,
-            ip=entry.get("share_ip", entry["outbound"]["server"]),
+            ip=f.get(
+                "clone_ip", entry.get("share_ip", entry["outbound"]["server"])
+            ).strip(),
+            family=str(ip_address(inbound["listen"]).version),
             kind=inbound["type"],
             method=inbound.get("method"),
             sni=inbound.get("tls", {}).get("server_name", ""),
@@ -639,6 +672,7 @@ def change(nodes, f):
         agent=agent,
         target=target,
         source=previous.get("source", "") if previous else new_source,
+        via=previous.get("via") if previous else via,
         share_ip=share_ip,
         inbound=i,
         outbound=o,
@@ -910,6 +944,7 @@ def index():
         },
         default_strategy=DEFAULT_STRATEGY,
         share_url=share_url,
+        route_key=route_key,
         metrics=hardware.snapshot() if page == "overview" else None,
         bound={n["target"] for n in nodes.values() if n.get("target")},
         cores=current_cores,

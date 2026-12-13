@@ -42,10 +42,11 @@
 <form method=post id=routeForm>{{action('route')}}
 <input type=hidden name=id>
 <label id=routeMode>操作<select name=mode><option value=replace>修改当前节点出口</option><option value=clone>保留直连，新增中转节点</option></select></label>
-<div id=cloneFields hidden>新节点名称<input name=clone_name maxlength=60 required disabled>新端口<input name=clone_port type=number min=1 max=65535 required disabled><small>沿用入口地址和协议，生成独立密钥。原直连节点不变。</small></div>
+<div id=cloneFields hidden>新节点名称<input name=clone_name maxlength=60 required disabled><div class=fields><label>新节点分享 IP<input name=clone_ip required disabled></label><label>新节点监听端口<input name=clone_port type=number min=1 max=65535 required disabled></label></div><small>沿用入口服务器和协议，生成独立密钥。原直连节点不变。</small></div>
 出口<select name=target>
 <option value="">本机直出（不经其他出口）</option>{% for id in exit_ids %}{% set n=nodes[id] %}
-<option value="{{id}}" data-host="{{n.agent|default('')}}" data-family="{{'ipv6' if ':' in n.outbound.server else 'ipv4'}}">{{n.name}} · {{nodes[n.agent].name if n.agent else 'URL'}} · {{'落地（可直连）' if n.dual else '落地'}}</option>{% endfor %}</select>
+<option value="{{id}}" data-host="{{n.agent|default('')}}" data-name="{{n.name}}" data-address="{{n.outbound.server}}" data-port="{{n.outbound.server_port}}" data-family="{{'ipv6' if ':' in n.outbound.server else 'ipv4'}}">{{n.name}} · {{nodes[n.agent].name if n.agent else 'URL'}} · {{'落地（可直连）' if n.dual else '落地'}}</option>{% endfor %}</select>
+<div id=exitFields hidden><div class=fields><label>落地 IP / 原域名<input name=exit_host required disabled></label><label>落地连接端口<input name=exit_port type=number min=1 max=65535 required disabled></label></div><small>默认跟随所选落地。修改仅作用于本线路，适用于 NAT 映射，不会修改落地监听。</small></div>
 <label hidden id=sourceField>入口 VPS 实际出口 IP
 <input name=source required disabled placeholder="默认使用 Agent 上报地址，可手填"><small>自建落地仅允许来自绑定入口 IP 的连接。多 IP 或 NAT 主机请填写落地看到的源 IP。绑定期间不允许直连。</small></label><small id=routeHint></small>
 <button>保存路由</button>

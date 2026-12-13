@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/ElanVoxx/SingboxGather/main/install
 
 3. 远程 VPS：在面板的「服务器 → 添加服务器」复制一次性命令，登录目标机执行。需要 systemd、Bash、curl、CA 证书、tar 和 sha256sum，支持 Linux amd64 / arm64。**远程不安装 Docker、Go 或 Python**。如果检测到旧 sing-box，请先备份。仅在输入 `MIGRATE` 后才接管标准安装，不导入原服务的线路。
 4. 更新旧版：先备份，在管理服务器运行上面的新版脚本，选择 **1 → 2**。程序首次连接空的 PostgreSQL 时导入旧 `nodes.json`。Caddy 若只放行部分路径，请允许 `/install`、`/agent/ws`（WebSocket）和 `/sync`（旧版）；全站反代不必改。
-5. 已安装 Docker Agent 的 VPS：下载相同的新版脚本并选择 **2 → 6**，确认迁移。旧容器保留为停止状态，不会移除 Docker。新原生 Agent 后续更新选 **2 → 2**。普通升级保留 sing-box 版本，不选 5。内置 Agent 随面板升级。
+5. 已安装 Docker Agent 的 VPS：下载相同的新版脚本并选择 **2 → 2**，确认迁移。旧容器保留为停止状态，不会移除 Docker。新原生 Agent 后续更新选 **2 → 2**。Agent 菜单仅保留安装、更新、卸载。更新不更换 sing-box。内置 Agent 随面板升级。
 
 ## 功能介绍
 

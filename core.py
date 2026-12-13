@@ -1,5 +1,6 @@
 import base64
 import hmac
+import hashlib
 import re
 import secrets
 import uuid
@@ -234,6 +235,19 @@ def source_for(entry, dest):
     return str(ip) + "/" + str(ip.max_prefixlen)
 
 
+def route_key(node):
+    key = node["target"]
+    if node.get("via"):
+        via = node["via"]
+        key += (
+            "-"
+            + hashlib.sha256(
+                f"{via['server']}:{via['server_port']}".encode()
+            ).hexdigest()[:16]
+        )
+    return key
+
+
 def config(nodes, agent, wildcard=True):
     strategy = nodes.get(agent, {}).get("strategy", DEFAULT_STRATEGY)
     if strategy not in STRATEGIES:
@@ -295,13 +309,17 @@ def config(nodes, agent, wildcard=True):
                 or n["role"] != "relay"
             ):
                 raise ValueError("无效的出口绑定")
-            out_tag = "exit-" + target
-            if target not in used:
+            out_tag = "exit-" + route_key(n)
+            if out_tag not in used:
                 outbound = dict(dest["outbound"], tag=out_tag)
+                if n.get("via"):
+                    outbound.update(
+                        server=n["via"]["server"], server_port=n["via"]["server_port"]
+                    )
                 if dest.get("agent") and outbound["type"] == "shadowsocks":
                     outbound["password"] = exit_key(target, dest["inbound"])
                 outs.append(outbound)
-                used.add(target)
+                used.add(out_tag)
             rules.append(dict(inbound=[tag], action="route", outbound=out_tag))
     return dict(
         dns=dict(servers=[dict(type="local", tag="system")]),

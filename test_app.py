@@ -80,6 +80,79 @@ class Cases(unittest.TestCase):
         self.assertEqual(cfg["inbounds"][-1]["listen"], "::")
         self.assertEqual(cfg["route"]["rules"][-1]["action"], "reject")
 
+    def test_parallel_exit_mapping(self):
+        from core import share_url
+        from contract import validate_config
+
+        nodes = {k: dict(name=k, role="agent") for k in "ab"}
+        panel.change(nodes, line())
+        entry = list(nodes)[-1]
+        panel.change(
+            nodes,
+            line(
+                name="dest", role="exit", agent="b", kind="shadowsocks", ip="192.0.2.2"
+            ),
+        )
+        target = list(nodes)[-1]
+        form = dict(
+            op="route",
+            mode="clone",
+            id=entry,
+            target=target,
+            clone_name="mapped",
+            clone_ip="192.0.2.9",
+            clone_port="6112",
+            source="192.0.2.10",
+            exit_host="192.0.2.99",
+            exit_port="8888",
+        )
+        for bad in [
+            dict(exit_port="65536"),
+            dict(exit_host="::"),
+            dict(clone_ip="2001:db8::1"),
+            dict(clone_port="443"),
+        ]:
+            with self.assertRaises(ValueError):
+                panel.change(nodes, form | bad)
+        panel.change(nodes, form)
+        clone = list(nodes)[-1]
+        panel.change(
+            nodes,
+            form
+            | dict(
+                clone_name="default",
+                clone_port="6113",
+                exit_host="192.0.2.2",
+                exit_port="443",
+            ),
+        )
+        cfg = config(nodes, "a")
+        validate_config(cfg)
+        self.assertEqual(
+            [(o["server"], o["server_port"]) for o in cfg["outbounds"][1:]],
+            [("192.0.2.99", 8888), ("192.0.2.2", 443)],
+        )
+        self.assertIn("192.0.2.9:6112", share_url(nodes[clone]))
+        self.assertFalse(nodes[entry]["target"])
+        self.assertEqual(cfg["inbounds"][1]["listen"], "0.0.0.0")
+        self.assertNotEqual(
+            cfg["route"]["rules"][0]["outbound"], cfg["route"]["rules"][1]["outbound"]
+        )
+        for inbound in cfg["inbounds"]:
+            self.assertEqual(inbound["users"][0]["flow"], "xtls-rprx-vision")
+            self.assertTrue(inbound["users"][0]["uuid"])
+            tls = inbound["tls"]
+            reality = tls["reality"]
+            self.assertTrue(
+                tls["enabled"]
+                and reality["enabled"]
+                and reality["private_key"]
+                and reality["short_id"]
+            )
+            self.assertEqual(
+                reality["handshake"], dict(server=tls["server_name"], server_port=443)
+            )
+
     def test_share_ip_and_samples(self):
         from core import share_url
 

@@ -88,7 +88,7 @@ if [[ ${1:-} != --enroll ]]; then
   if [[ $role == 1 ]]; then
     echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 仅更新 sing-box'
   else
-    echo '1 接入说明   2 更新原生 Agent   3 卸载原生 Agent   5 仅更新 sing-box   6 迁移旧 Docker Agent'
+    echo '1 安装 Agent   2 更新 Agent   3 卸载 Agent'
   fi
   read -rp '选择操作 [1，0 返回]: ' op
   op=${op:-1}
@@ -194,21 +194,11 @@ native_agent(){
   # Use a global for the EXIT trap, even after this function returns.
   SG_STAGE=$stage
   trap 'rm -rf -- "${SG_STAGE:?}"' EXIT
-  if [[ $mode == 2 || $mode == 5 ]]; then
-    [[ -f $unitfile && -f $home/settings ]] || { echo '尚未安装原生 Agent；旧 Docker Agent 请选择 6 迁移'; return 1; }
+  if [[ $mode == 2 && ! -f $unitfile && -f $legacy/settings ]]; then mode=6; fi
+  if [[ $mode == 2 ]]; then
+    [[ -f $unitfile && -f $home/settings ]] || { echo '尚未安装 Agent，请选择安装'; return 1; }
     local file=sg-agent
-    if [[ $mode == 5 ]]; then
-      file=sing-box
-      read -rp '指定稳定版号（如 1.14.9，回车取消）：' target
-      [[ -n $target ]] || return 0
-      [[ $target =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
-      fetch_native_core "$target"
-      if [[ -f /var/lib/sg-agent/live.json ]]; then
-        install -m755 "$stage/sing-box" "$home/bin/sg-check"
-        runuser -u sg-agent -- "$home/bin/sg-check" check -c /var/lib/sg-agent/live.json
-        rm -f -- "$home/bin/sg-check"
-      fi
-    else fetch_native_agent;fi
+    fetch_native_agent
     install -m755 "$stage/$file" "$home/bin/$file.next"
     cp -p "$home/bin/$file" "$home/bin/$file.prev"
     mv -f "$home/bin/$file.next" "$home/bin/$file"
@@ -233,7 +223,7 @@ native_agent(){
     [[ $current =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
     fetch_native_core "$current"
   else
-    [[ ! -f $legacy/settings ]] || { echo '检测到 Docker Agent，请选择 6 迁移';return 1; }
+    [[ ! -f $legacy/settings ]] || { echo '检测到 Docker Agent，请选择更新进行迁移';return 1; }
     [[ -n ${ticket:-} ]] || { echo '首次安装请使用面板生成的接入命令。';return 1; }
     fetch_native_core 1.14.9
   fi
@@ -351,6 +341,21 @@ fetch_native_core(){
 }
 
 if [[ $role == 2 ]]; then
+  case $op in
+    1)
+      if [[ ${1:-} != --enroll ]]; then
+        echo '请从面板「服务器」复制一次性安装命令，粘贴后将只读取面板地址和接入码。'
+        IFS= read -rs -p '安装命令（回车取消）：' enrollment; echo
+        [[ -n $enrollment ]] || exit 0
+        pattern='--enroll (https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?) (code=[A-Za-z0-9_-]{43})[)]?$'
+        [[ $enrollment =~ $pattern ]] || { echo '无法识别安装命令，请从面板重新复制';exit 1; }
+        panel=${BASH_REMATCH[1]}
+        ticket=${BASH_REMATCH[3]}
+        unset enrollment
+      fi;;
+    2|3) ;;
+    *) echo '请选择安装、更新或卸载'; exit 1;;
+  esac
   native_agent
   exit 0
 fi

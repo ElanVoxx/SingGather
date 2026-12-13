@@ -166,7 +166,7 @@ function paintCores(states, cores) {
 }
 paintCores(...JSON.parse(byId('coreData').textContent));
 
-function routeNode(id, host, target, {source, name}) {
+function routeNode(id, host, target, {source, name, ip, via, viaPort}) {
   const f = byId('routeForm').elements;
   f.id.value = id;
   for (const o of f.target.options) o.hidden = o.disabled = !!o.value && o.dataset.host === host;
@@ -174,11 +174,19 @@ function routeNode(id, host, target, {source, name}) {
   byId('routeForm').action = '/?page=nodes#' + host;
   byId('routeMode').hidden = !!target;
   f.mode.value = 'replace';
-  f.clone_name.value = name.slice(0, 55) + ' · 中转';
+  const suggestName = () => {
+    if (f.clone_name.dataset.edited) return;
+    const label = f.target.value ? f.target.selectedOptions[0].dataset.name : '中转';
+    f.clone_name.value = name.slice(0,24) + ' → ' + label.slice(0,24) + (f.clone_port.value ? ' · ' + f.clone_port.value : '');
+  };
+  f.clone_port.oninput = suggestName;
+  f.clone_ip.value = ip;
   f.clone_port.value = '';
+  f.clone_name.oninput = () => {f.clone_name.dataset.edited = '1'};
+  delete f.clone_name.dataset.edited;
   const updateMode = () => {
     const clone = f.mode.value === 'clone';
-    byId('cloneFields').hidden = f.clone_name.disabled = f.clone_port.disabled = !clone;
+    byId('cloneFields').hidden = f.clone_name.disabled = f.clone_ip.disabled = f.clone_port.disabled = !clone;
     f.target.required = clone;
     f.target.options[0].textContent = clone ? '请选择落地节点' : '本机直出（不经其他出口）';
   };
@@ -187,6 +195,11 @@ function routeNode(id, host, target, {source, name}) {
   const fillSource = () => {
     const opt = f.target.selectedOptions[0],
       managed = !!opt?.dataset.host;
+    const active = !!f.target.value;
+    byId('exitFields').hidden = f.exit_host.disabled = f.exit_port.disabled = !active;
+    f.exit_host.value = (f.target.value === target && via) || opt?.dataset.address || '';
+    f.exit_port.value = (f.target.value === target && viaPort) || opt?.dataset.port || '';
+    suggestName();
     byId('sourceField').hidden = f.source.disabled = !managed;
     f.source.value = managed ? ((f.target.value === target && source) || ips[host]?.[opt.dataset.family] || '') :
       '';
