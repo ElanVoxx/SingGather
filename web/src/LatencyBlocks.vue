@@ -1,45 +1,43 @@
 <script setup lang="ts">
 import { computed } from "vue";
 const props = defineProps<{ samples: number[][]; status: string }>();
-const cells = computed(() => {
+const columns = computed(() => {
   const points = props.samples.slice(-12);
-  return Array.from({ length: 12 }, (_, i) => {
-    const point = points[i - 12 + points.length];
-    if (!point) return { tone: "empty", label: "暂无采样" };
-    const [time, ms] = point;
-    const tone =
-      ms < 0
-        ? "fail"
-        : ms <= 50
-          ? "fast"
-          : ms <= 100
-            ? "good"
-            : ms <= 200
-              ? "medium"
-              : "slow";
-    return {
-      tone,
-      label:
-        new Date(time * 1000).toLocaleTimeString() +
-        " · " +
-        (ms < 0 ? "连接失败" : ms + " ms"),
-    };
-  });
+  const values = points.map(([, ms]) => ms).filter((ms) => ms >= 0);
+  const floor = values.length ? Math.min(...values) : 0;
+  // Scale to this route, with a minimum span so 1 ms noise isn't a full spike.
+  const span = Math.max(4, Math.max(0, ...values) - floor);
+  return points.map(([time, ms]) => ({
+    time,
+    height: ms < 0 ? 0 : 1 + Math.round((4 * (ms - floor)) / span),
+    label:
+      new Date(time * 1000).toLocaleTimeString() +
+      " · " +
+      (ms < 0 ? "连接失败" : ms + " ms"),
+  }));
 });
 </script>
 <template>
   <div class="latency">
-    <span>TCP · {{ status }}</span
-    ><span
+    <span>TCP · {{ status }}</span>
+    <span
+      v-if="columns.length"
       class="blocks"
       role="img"
-      :aria-label="'入口到落地，最近 12 次 TCP 采样，右侧最新。' + status"
-      ><i
-        v-for="(cell, i) in cells"
-        :key="i"
-        :class="cell.tone"
-        :title="cell.label"
-    /></span>
+      :aria-label="
+        '入口到落地，最近 12 次 TCP 延迟，越高越慢，右侧最新。' + status
+      "
+    >
+      <span
+        v-for="column in columns"
+        :key="column.time"
+        class="stack"
+        :title="column.label"
+      >
+        <i v-for="level in column.height" :key="level" />
+        <b v-if="!column.height">×</b>
+      </span>
+    </span>
   </div>
 </template>
 <style scoped>
@@ -48,7 +46,7 @@ const cells = computed(() => {
   align-items: center;
   gap: 8px;
   line-height: 16px;
-  height: 16px;
+  min-height: 24px;
   margin-top: 3px;
   white-space: nowrap;
   color: #667387;
@@ -56,34 +54,29 @@ const cells = computed(() => {
   font-variant-numeric: tabular-nums;
 }
 .blocks {
-  display: inline-grid;
-  grid-template-columns: repeat(12, 6px);
-  gap: 2px;
+  display: inline-flex;
+  color: #119477;
+  align-items: flex-end;
+}
+.stack {
+  display: flex;
+  flex-direction: column-reverse;
   align-items: center;
-  height: 10px;
+  gap: 1px;
+  width: 6px;
+  height: 24px;
 }
 i {
-  height: 8px;
-  border-radius: 1px;
-  background: #e3e8ef;
+  width: 4px;
+  height: 4px;
+  background: currentColor;
+  border-radius: 0.5px;
 }
-i.fast {
-  background: #119477;
+b {
+  font: bold 11px/10px monospace;
 }
-i.good {
-  background: #52b993;
-}
-i.medium {
-  background: #dfaa32;
-}
-i.slow {
-  background: #e27c30;
-}
-i.fail {
-  background: #d04a50;
-}
-i:hover {
-  outline: 1px solid #25374b;
-  outline-offset: 1px;
+.stack:hover {
+  background: #11947718;
+  outline: 1px solid #11947745;
 }
 </style>

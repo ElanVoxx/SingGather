@@ -28,7 +28,7 @@ func (s *server) handler() http.Handler {
 			w.WriteHeader(503)
 			return
 		}
-		w.Header().Set("X-SingGather", "1.0.3")
+		w.Header().Set("X-SingGather", "1.0.4")
 		w.WriteHeader(204)
 	})
 	mux.HandleFunc("GET /agent/ws", s.ws)
@@ -88,7 +88,7 @@ func run() error {
 			return e
 		}
 		defer r.Body.Close()
-		if r.StatusCode != 204 || r.Header.Get("X-SingGather") != "1.0.3" {
+		if r.StatusCode != 204 || r.Header.Get("X-SingGather") != "1.0.4" {
 			return errors.New("面板未就绪")
 		}
 		return nil
@@ -187,7 +187,7 @@ func run() error {
 	}
 	srv := http.Server{Addr: "127.0.0.1:" + port, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 65 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
-	log.Printf("SingGather v1.0.3 · %s", srv.Addr)
+	log.Printf("SingGather v1.0.4 · %s", srv.Addr)
 	if e = srv.ListenAndServe(); e != http.ErrServerClosed {
 		return e
 	}

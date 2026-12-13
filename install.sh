@@ -71,7 +71,7 @@ elif [[ ${1:-} == --enroll ]]; then
   ticket=${3:-}
   [[ $panel =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ && $ticket =~ ^code=[A-Za-z0-9_-]{43}$ ]] || { echo '安装参数无效，请在面板重新生成命令'; exit 1; }
   [[ ! -f $base_dir/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
-  SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.3
+  SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.4
 else
   if [[ ${1:-} != --stdin ]];then exec </dev/tty;fi
   echo 'SingGather · 星聚 | 1 面板   2 Agent'
@@ -96,7 +96,7 @@ if [[ ${1:-} != --enroll && ${1:-} != --backup && ${1:-} != --restore ]]; then
   op=${op:-1}
   if [[ $op == 0 ]]; then exec bash "$0"; fi
 fi
-SG_IMAGE=${SG_IMAGE:-ghcr.io/elanvoxx/singgather:v1.0.3}
+SG_IMAGE=${SG_IMAGE:-ghcr.io/elanvoxx/singgather:v1.0.4}
 build(){
   if ! command -v docker >/dev/null; then
     echo '正在安装 Docker；若 dpkg 正忙，将等待最多 300 秒。'
@@ -111,10 +111,10 @@ build(){
     docker tag "${SG_IMAGE#local:}" "$image"
   else
     if ! docker pull "$SG_IMAGE"; then
-      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v1.0.3  ]] || return 1
+      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v1.0.4  ]] || return 1
       local arch tmpdir
       case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) return 1;; esac
-      local archive=singgather-linux-$arch.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.3
+      local archive=singgather-linux-$arch.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.4
       tmpdir=$(mktemp -d)
       echo '镜像仓库不可用，改用相同版本的 GitHub Release 离线镜像。'
       (cd "$tmpdir" && curl -fLsS --retry 3 "$source/SHA256SUMS" -o SHA256SUMS &&
@@ -530,7 +530,7 @@ wait_native(){
   return 1
 }
 fetch_native_agent(){
-  local base=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.3 file=sg-agent-linux-$arch
+  local base=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.4 file=sg-agent-linux-$arch
   curl -fsSL --retry 3 "$base/$file" -o "$stage/sg-agent"
   curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$stage/checksums"
   local sum

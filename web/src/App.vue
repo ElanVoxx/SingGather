@@ -564,7 +564,7 @@ function sortRows(ids: string[]) {
         >{{ label }}</a
       >
       <form @submit.prevent="logout">
-        <button>退出登录</button><small>v1.0.3</small>
+        <button>退出登录</button><small>v1.0.4</small>
       </form>
     </aside>
     <main>
