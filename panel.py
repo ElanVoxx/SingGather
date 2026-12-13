@@ -34,7 +34,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="0.1.0-beta.8",
+    APP_VERSION="0.1.0-beta.9",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -649,7 +649,7 @@ def change(nodes, f):
     try:
         public = ip_address(f["ip"].strip())
     except ValueError:
-        raise ValueError("分享 IP 格式错误，请填写单个 IP，不带方括号或端口") from None
+        raise ValueError("节点 IP 格式错误，请填写单个 IP，不带方括号或端口") from None
     share_ip = str(public)
     if (
         public.is_unspecified
@@ -657,18 +657,16 @@ def change(nodes, f):
         or getattr(public, "ipv4_mapped", None)
         or "%" in share_ip
     ):
-        raise ValueError("请填写有效的分享 IP")
+        raise ValueError("请填写有效的节点 IP")
     endpoint_ip = (previous or {}).get("outbound", {}).get("server", share_ip)
     if f.get("family", str(public.version)) != str(public.version):
-        raise ValueError("分享 IP 与所选监听地址族不一致")
-    if f["role"] == "relay" and ip_address(endpoint_ip).version != public.version:
-        endpoint_ip = share_ip
+        raise ValueError("节点 IP 与所选监听地址族不一致")
     if f["role"] == "exit":
-        if "family" in f and not f.get("transport_ip", "").strip():
-            raise ValueError("请填写中转连接落地的实际 IP")
-        endpoint_ip = f.get("transport_ip", "").strip() or endpoint_ip
-    if ip_address(endpoint_ip).version != public.version:
-        raise ValueError("分享 IP 与监听地址族不一致，请检查 IPv4 / IPv6 设置")
+        # Keep legacy split addresses when an unrelated field is edited.
+        if not previous or share_ip != previous.get("share_ip", endpoint_ip):
+            endpoint_ip = share_ip
+    elif ip_address(endpoint_ip).version != public.version:
+        endpoint_ip = share_ip
     i, o = build(dict(f, ip=endpoint_ip), previous or inherit)
     if previous:
         edit_credentials(i, o, f)

@@ -73,12 +73,11 @@ function editNode(btn) {
   for (const o of f.agent.options) o.disabled = !o.selected;
   for (const o of f.role.options) o.disabled = (o.value === 'relay') !== (d.role === 'relay');
   updateLine(false);
-  f.family.value = d.transport.includes(':') ? '6' : '4';
+  f.family.value = d.ip.includes(':') ? '6' : '4';
   f.ip.value = d.ip;
-  f.transport_ip.value = d.transport;
   f.ip.dataset.manual = '1';
   validateIP();
-  byId('ipHint').textContent = '当前分享地址，可手动修改。';
+  byId('ipHint').textContent = '当前节点地址，可手动修改。';
   byId('legacyExit').hidden = !(d.role === 'exit' && d.type === 'vless');
   byId('lineBox').showModal();
 }
@@ -250,7 +249,7 @@ function fillIP() {
 
 function validateIP() {
   const {ip} = lineFields();
-  ip.setCustomValidity(ip.value && ip.value.includes(':') !== (lineFields().family.value === '6') ? '分享 IP 与监听地址族不一致' : '')
+  ip.setCustomValidity(ip.value && ip.value.includes(':') !== (lineFields().family.value === '6') ? '节点 IP 与监听地址族不一致' : '')
 }
 
 function setProtocols(preferred) {
@@ -267,7 +266,7 @@ function setProtocols(preferred) {
 function updateLine(refreshAddress = true) {
   const { role, kind, sni, method } = lineFields();
   const reality = role.value === 'relay' && kind.value === 'vless';
-  byId('transportField').hidden = lineFields().transport_ip.disabled = role.value === 'relay';
+  byId('ipUsage').textContent = {relay:'用于生成分享链接。', exit:'入口服务器通过此 IP 连接落地。', dual:'用于分享链接和中转连接。'}[role.value];
   byId('dualHint').hidden = role.value === 'relay';
   byId('ssFields').hidden = byId('ssFields').disabled = reality;
   byId('realityFields').hidden = byId('realityFields').disabled = !reality;

@@ -130,7 +130,7 @@ class Cases(unittest.TestCase):
 
             self.assertIn("新入口监听端口", submit().json["error"])
             self.assertIn(
-                "分享 IP", submit(clone_port=51232, clone_ip="bad").json["error"]
+                "节点 IP", submit(clone_port=51232, clone_ip="bad").json["error"]
             )
             self.assertEqual(submit(clone_port=51232).json, {"saved": True})
             saved = panel.read()
@@ -239,7 +239,7 @@ class Cases(unittest.TestCase):
             role="exit",
             agent="b",
             ip="192.0.2.2",
-            transport_ip="192.0.2.3",
+            family="4",
         )
         panel.change(nodes, dest)
         target = list(nodes)[-1]
@@ -247,10 +247,17 @@ class Cases(unittest.TestCase):
         entry = list(nodes)[-1]
         before = [config(nodes, k) for k in "ab"]
         panel.change(nodes, line(op="edit", id=entry, ip="192.0.2.12"))
+        self.assertEqual(before, [config(nodes, k) for k in "ab"])
+        self.assertEqual(before[0]["outbounds"][1]["server"], "192.0.2.2")
         panel.change(nodes, dict(dest, op="edit", id=target, ip="192.0.2.13"))
         self.assertIn("192.0.2.12", share_url(nodes[entry]))
-        self.assertEqual(before, [config(nodes, k) for k in "ab"])
-        self.assertEqual(before[0]["outbounds"][1]["server"], "192.0.2.3")
+        self.assertEqual(config(nodes, "a")["outbounds"][1]["server"], "192.0.2.13")
+        self.assertEqual(before[1], config(nodes, "b"))
+        nodes[target]["share_ip"] = "192.0.2.10"
+        panel.change(
+            nodes, dict(dest, op="edit", id=target, ip="192.0.2.10", note="legacy")
+        )
+        self.assertEqual(config(nodes, "a")["outbounds"][1]["server"], "192.0.2.13")
         with patch.object(panel, "latencies", {}):
             for i in range(26):
                 with patch("panel.time.time", return_value=300 * i):

@@ -124,7 +124,7 @@
 <td>{% if n.role=='relay' %}
 {% if not n.target %}<button class=link data-ip="{{shown}}" data-name="{{n.name}}" data-port="{{n.inbound.listen_port}}" onclick="routeNode('{{id}}','{{n.agent}}','',this.dataset,true)">新增中转</button>{% endif %}
 <button class=link data-ip="{{shown}}" data-via="{{n.via.server if n.via else ''}}" data-via-port="{{n.via.server_port if n.via else ''}}" data-name="{{n.name}}" data-source="{{n.source|default('')}}" onclick="routeNode('{{id}}','{{n.agent}}','{{n.target}}',this.dataset)">{{'调整出口' if n.target else '设置出口'}}</button>{% endif %}
-<button class=link onclick="editNode(this)" data-name="{{n.name}}" data-note="{{n.note|default('')}}" data-role="{{n.role}}" data-type="{{n.outbound.type}}" data-ip="{{n.share_ip|default(n.outbound.server)}}" data-transport="{{n.outbound.server}}" data-port="{{n.outbound.server_port}}" data-method="{{n.outbound.method|default('')}}" data-sni="{{n.outbound.tls.server_name if n.outbound.type=='vless' else ''}}" data-dual="{{1 if n.dual else 0}}">编辑</button>
+<button class=link onclick="editNode(this)" data-name="{{n.name}}" data-note="{{n.note|default('')}}" data-role="{{n.role}}" data-type="{{n.outbound.type}}" data-ip="{{shown}}" data-port="{{n.outbound.server_port}}" data-method="{{n.outbound.method|default('')}}" data-sni="{{n.outbound.tls.server_name if n.outbound.type=='vless' else ''}}" data-dual="{{1 if n.dual else 0}}">编辑</button>
 {% if can_share %}
 <button class=link data-name="{{n.name}}" data-url="{{share_url(n)}}" onclick="shareNode(this)">配置</button>{% endif %}{{remove(id)}}</td>{% endif %}</tr>{% endfor %}
 </tbody></table></div><p class=empty hidden>没有符合条件的记录</p>{% endif %}

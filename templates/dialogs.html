@@ -105,10 +105,9 @@
 <select name=method>{% for m in ['aes-128-gcm','aes-256-gcm','chacha20-poly1305'] %}
 <option value="2022-blake3-{{m}}">{{m|upper}}</option>{% endfor %}</select></label>
 <label>监听地址族<select name=family><option value=4>IPv4 · 0.0.0.0</option><option value=6>IPv6 · ::</option></select></label>
-<div class=row><span>分享链接 IP</span>
+<div class=row><span>节点 IP</span>
 <button type=button class=link onclick="refreshStatus().then(fillIP)">重新获取</button></div>
-<input name=ip required><small>同地址族内修改只影响分享链接。IPv4 监听 0.0.0.0，IPv6 监听 ::。</small><small id=ipHint></small>
-<label id=transportField hidden>中转连接落地的 IP<input name=transport_ip required placeholder="填写入口实际连接的落地 IP"><small>入口服务器实际连接的地址。独立于分享 IP，NAT 请核对公网映射。</small></label>
+<input name=ip required><small id=ipUsage></small><small id=ipHint></small>
 端口
 <input name=port type=number min=1 max=65535 value=443 required>
 <div id=sniField>
