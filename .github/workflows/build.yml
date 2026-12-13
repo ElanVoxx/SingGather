@@ -60,13 +60,17 @@ jobs:
           cmp /tmp/sgcontrol.sha /tmp/restored.sha
       - name: Build independent v2 preview (no publishing)
         run: |
-          docker build -f Dockerfile.v2 -t sg-v2 .
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o "dist/sg-server-linux-$arch" ./cmd/singgather
           done
           CGO_ENABLED=0 go test -c -o dist/server.test ./cmd/singgather
+      - name: Package tested Go binary into the v2 runtime image
+        run: docker build -f Dockerfile.v2 -t sg-v2 dist
+      - name: Exercise local core, SQLite and SRS in the v2 runtime
+        run: |
           docker run --rm --network none --cap-drop ALL --entrypoint /tests/server.test -v "$PWD/dist:/tests:ro" sg-v2 -test.v
-          docker run --rm --network none -v "$PWD/dist:/tests:ro" -v "$PWD/ci:/app/ci:ro" sg python ci/compat_v2.py /tests/sg-server-linux-amd64
+      - name: Compare v1 and v2 configuration digests
+        run: docker run --rm --network none -v "$PWD/dist:/tests:ro" -v "$PWD/ci:/app/ci:ro" sg python ci/compat_v2.py /tests/sg-server-linux-amd64
       - name: Migrate a v1 Postgres snapshot, verify the v2 single-container image
         run: |
           docker volume create legacy-files
@@ -77,8 +81,12 @@ jobs:
           (root/'auth.json').write_text(json.dumps({'HASH':panel.generate_password_hash('preview-password')}))
           (root/'rulesets'/'sample.json').write_text(json.dumps(dict(name='sample',domains=['example.org'],public=True,revision='imported',binary=base64.b64encode(console_ui.compile_srs(['example.org'])).decode())))
           PY
+      - name: Import PostgreSQL over a read-only transaction
+        run: |
           docker run --rm --network none --cap-drop ALL -v legacy-files:/legacy:ro -v v2-files:/app/data -v sg-socket:/sg-db:ro -e 'DATABASE_URL=host=/sg-db user=sgcontrol dbname=sgcontrol sslmode=disable' sg-v2 import-v1 /legacy
           docker run --rm --network none -v v2-files:/app/data sg-v2 verify
+      - name: Verify login, local service, public shares and backup
+        run: |
           docker run -d --network none --cap-drop ALL --name sg-next -v v2-files:/app/data sg-v2
           docker run --rm -i --network container:sg-next sg python - < ci/preview_smoke.py || { docker logs sg-next; exit 1; }
           docker exec sg-next sg-server backup /app/data/snapshot.sqlite

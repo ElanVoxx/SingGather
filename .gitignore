@@ -9,3 +9,7 @@ __pycache__/
 web/node_modules/
 web/dist/
 *.sqlite*
+
+/dist/
+/sg-preview
+/data-v2/

@@ -17,7 +17,9 @@ pnpm --dir web build
 go test ./...
 go build -o ./sg-preview ./cmd/singgather
 python3 ci/compat_v2.py ./sg-preview
-docker build -f Dockerfile.v2 -t singgather:preview .
+mkdir -p dist
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/sg-server-linux-amd64 ./cmd/singgather
+docker build -f Dockerfile.v2 -t singgather:preview dist
 ```
 
 `ci/compat_v2.py` 需安装 v1 的 `requirements.txt`，只生成临时演示数据。测试已有密码、配置版本和路由前后的一致性，不读取真实 VPS。
