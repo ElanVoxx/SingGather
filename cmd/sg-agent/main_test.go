@@ -15,6 +15,19 @@ func envelope(config string) []byte {
 	json.Unmarshal([]byte(config), &cfg)
 	return []byte(`{"config":` + config + `,"rev":"` + digest(cfg) + `","paused":false,"generation":0}`)
 }
+func TestWildcardListen(t *testing.T) {
+	if !addr("::") || !addr("0.0.0.0") || addr("ff02::1") || addr("::ffff:192.0.2.1") {
+		t.Fatal("listen validation")
+	}
+	guard := object{"inbound": []any{"v6"}, "action": "reject", "source_ip_cidr": []any{"0.0.0.0/0", "::ffff:0:0/96"}}
+	if !route(guard) {
+		t.Fatal("IPv4 guard rejected")
+	}
+	guard["source_ip_cidr"] = []any{"::/0"}
+	if route(guard) {
+		t.Fatal("unexpected prefix accepted")
+	}
+}
 func TestContract(t *testing.T) {
 	if _, err := validate(envelope(sample)); err != nil {
 		t.Fatal(err)

@@ -99,7 +99,7 @@
 <h2>暂无{{pages[group]}}</h2>{{'添加 VPS，复制命令即可接入 Agent。' if machines else '在服务器上创建入口，或导入已有的落地链接。'}}<br>
 <button class=soft onclick="{{'server()' if machines else "showBox('lineBox')"}}">{{'接入第一台服务器' if machines else '新建节点'}}</button></div>
 {% else %}<div class=scroll><table><thead>
-<tr>{% for col in (['服务器','同步状态','sing-box','最近心跳','节点数',''] if machines else ['节点 / 服务器','角色','协议','监听 / 目标地址','出口','']) %}<th>{{col}}</th>{% endfor %}</tr></thead><tbody>
+<tr>{% for col in (['服务器','同步状态','sing-box','最近心跳','节点数',''] if machines else ['节点 / 服务器','角色','协议','对外 / 目标地址','出口','']) %}<th>{{col}}</th>{% endfor %}</tr></thead><tbody>
 {% for id,n in nodes.items() if (n.role=='agent')==machines %}
 <tr {% if page=='nodes' and n.agent %}hidden{% endif %} data-sort="{{id}}" data-group="{{group}}" data-host="{{n.agent|default('url')}}">
 <td>
@@ -122,7 +122,7 @@
 <td>{{'['~n.outbound.server~']' if ':' in n.outbound.server else n.outbound.server}}:{{n.outbound.server_port}}</td>
 <td>{{nodes[n.target].name if n.target else '本机直出' if n.role=='relay' else '—'}}</td>
 <td>{% if n.role=='relay' %}
-<button class=link data-source="{{n.source|default('')}}" onclick="routeNode('{{id}}','{{n.agent}}','{{n.target}}',this.dataset.source)">{{'调整出口' if n.target else '设置出口'}}</button>{% endif %}
+<button class=link data-ip="{{n.outbound.server}}" data-name="{{n.name}}" data-source="{{n.source|default('')}}" onclick="routeNode('{{id}}','{{n.agent}}','{{n.target}}',this.dataset)">{{'调整出口' if n.target else '设置出口'}}</button>{% endif %}
 <button class=link onclick="editNode(this)" data-name="{{n.name}}" data-note="{{n.note|default('')}}" data-role="{{n.role}}" data-type="{{n.outbound.type}}" data-ip="{{n.outbound.server}}" data-port="{{n.outbound.server_port}}" data-method="{{n.outbound.method|default('')}}" data-sni="{{n.outbound.tls.server_name if n.outbound.type=='vless' else ''}}" data-dual="{{1 if n.dual else 0}}">编辑</button>
 {% if can_share %}
 <button class=link data-name="{{n.name}}" data-url="{{share_url(n)}}" onclick="shareNode(this)">配置</button>{% endif %}{{remove(id)}}</td>{% endif %}</tr>{% endfor %}

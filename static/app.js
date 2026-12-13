@@ -76,7 +76,7 @@ function editNode(btn) {
   f.ip.value = d.ip;
   f.ip.dataset.manual = '1';
   validateIP();
-  byId('ipHint').textContent = '当前监听地址，可手动修改。';
+  byId('ipHint').textContent = '当前对外地址，可手动修改。';
   byId('legacyExit').hidden = !(d.role === 'exit' && d.type === 'vless');
   byId('lineBox').showModal();
 }
@@ -140,7 +140,7 @@ function paintCores(states, cores) {
       info = cores[id],
       offline = states[id] === '离线' || !states[id];
     const legacy = el.querySelector('[data-legacy]');
-    if (legacy) legacy.hidden = !info?.legacy_resolver;
+    if (legacy) legacy.hidden = !(info?.legacy_resolver || info?.legacy_listen);
     const badge = el.querySelector('span'),
       state = info?.state;
     badge.textContent = offline ? '未知' : ({
@@ -164,16 +164,29 @@ function paintCores(states, cores) {
 }
 paintCores(...JSON.parse(byId('coreData').textContent));
 
-function routeNode(id, host, target, source) {
+function routeNode(id, host, target, {source, ip, name}) {
   const f = byId('routeForm').elements;
   f.id.value = id;
   for (const o of f.target.options) o.hidden = o.disabled = !!o.value && o.dataset.host === host;
   f.target.value = target;
+  byId('routeForm').action = '/?page=nodes#' + host;
+  byId('routeMode').hidden = !!target;
+  f.mode.value = 'replace';
+  f.clone_name.value = name.slice(0, 55) + ' · 中转';
+  f.clone_port.value = '';
+  const updateMode = () => {
+    const clone = f.mode.value === 'clone';
+    byId('cloneFields').hidden = f.clone_name.disabled = f.clone_port.disabled = !clone;
+    f.target.required = clone;
+    f.target.options[0].textContent = clone ? '请选择落地节点' : '本机直出（不经其他出口）';
+  };
+  f.mode.onchange = updateMode;
+  updateMode();
   const fillSource = () => {
     const opt = f.target.selectedOptions[0],
       managed = !!opt?.dataset.host;
     byId('sourceField').hidden = f.source.disabled = !managed;
-    f.source.value = managed ? ((f.target.value === target && source) || ips[host]?.[opt.dataset.family] || '') :
+    f.source.value = managed ? ((f.target.value === target && source) || ((ip.includes(':') ? 'ipv6' : 'ipv4') === opt.dataset.family ? ip : ips[host]?.[opt.dataset.family]) || '') :
       '';
   };
   f.target.onchange = fillSource;
@@ -431,8 +444,8 @@ async function finishDrag(e) {
     if (group === 'nodes') {
       const select = byId('routeForm').elements.target;
       const opts = new Map([...select.options].map(o => [o.value, o]));
-      for (const row of parent.children)
-        if (opts.has(row.dataset.sort)) select.append(opts.get(row.dataset.sort));
+      const ordered = [...parent.children].map(row => opts.get(row.dataset.sort)).filter(Boolean);
+      for (const o of ordered.sort((a,b) => Number(!a.dataset.host) - Number(!b.dataset.host))) select.append(o);
     }
     notice('排序已保存');
   } catch {

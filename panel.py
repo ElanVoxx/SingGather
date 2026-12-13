@@ -33,7 +33,7 @@ from core import (
 
 app = Flask(__name__)
 app.config.update(
-    APP_VERSION="0.1.0-beta.4",
+    APP_VERSION="0.1.0-beta.5",
     MAX_CONTENT_LENGTH=16384,
     SESSION_COOKIE_SAMESITE="Strict",
     PERMANENT_SESSION_LIFETIME=28800,
@@ -199,12 +199,12 @@ def snapshot():
     return _snapshot(store, stamp)
 
 
-def desired_config(nodes, id, legacy=False):
+def desired_config(nodes, id, legacy=False, wildcard=True):
     cache = getattr(nodes, "compiled", None)
-    cache_key = (id, legacy)
+    cache_key = (id, legacy, wildcard)
     if cache is not None and cache_key in cache:
         return cache[cache_key]
-    cfg = config(nodes, id)
+    cfg = config(nodes, id, wildcard=wildcard)
     if legacy:
         # The older Agent contract rejects unknown direct outbound fields.
         cfg["outbounds"][0].pop("domain_resolver", None)
@@ -263,9 +263,11 @@ def heartbeat(nodes, id, rev, error, report=None):
     else:
         cores.pop(id, None)
     legacy = id != "local" and report.get("direct_resolver") != "1"
+    wildcard = id == "local" or report.get("wildcard_listen") == "1"
     if id in cores:
         cores[id]["legacy_resolver"] = legacy
-    cfg, desired = desired_config(nodes, id, legacy)
+        cores[id]["legacy_listen"] = not wildcard
+    cfg, desired = desired_config(nodes, id, legacy, wildcard)
     applied = report.get("applied_generation")
     generation = nodes[id].get("generation", 0)
     paused = nodes[id].get("paused", False)
@@ -308,7 +310,10 @@ def heartbeat(nodes, id, rev, error, report=None):
         reason = REASONS.get(report.get("reason") or error, REASONS["apply"])
         node = nodes.get(report.get("failed_tag"))
         if node and node.get("agent") == id:
-            inbound = node["inbound"]
+            inbound = next(
+                (i for i in cfg["inbounds"] if i["tag"] == report.get("failed_tag")),
+                node["inbound"],
+            )
             reason = f"{node['name']}（{inbound['listen']} 端口 {inbound['listen_port']}）· {reason}"
         if rev and rev != desired and report.get("core_state") == "running":
             reason += " 仍在运行之前的配置。"
@@ -322,6 +327,8 @@ def heartbeat(nodes, id, rev, error, report=None):
     else:
         state = "等待应用"
         reason = "目标配置已下发，等待 Agent 确认。"
+    if not wildcard:
+        reason += " 请通过 SSH 更新 Agent 以启用通配监听。"
     changed_reason = last_reports.get(id, {}).get("reason") != reason
     last_reports[id] = dict(rev=rev, reason=reason)
     previous = status.get(id)
@@ -430,6 +437,7 @@ def change(nodes, f):
             raise ValueError("服务器名称为空、过长或重复")
         nodes[id]["name"] = name
         return
+    new_source = ""
     if op == "route":
         entry = nodes[f["id"]]
         target = f["target"]
@@ -444,16 +452,36 @@ def change(nodes, f):
         source = f.get("source", "").strip()
         if target and nodes[target].get("agent"):
             dest = nodes[target]
-            if not source:
+            if not source and not source_for(entry | {"source": ""}, dest):
                 version = ip_address(dest["inbound"]["listen"]).version
                 source = addresses.get(entry["agent"], {}).get("ipv" + str(version), "")
             if not source_for(dict(entry, source=source), dest):
                 raise ValueError("请填写与落地同地址族的入口服务器实际出口 IP")
         else:
             source = ""
-        entry["source"] = source
-        entry["target"] = target
-        return
+        mode = f.get("mode", "replace")
+        if mode == "replace":
+            entry["source"] = source
+            entry["target"] = target
+            return
+        if mode != "clone" or entry.get("target") or not target:
+            raise ValueError("请从直连节点选择一个落地来新增中转")
+        # Use normal creation so credentials and port validation are independent.
+        inbound = entry["inbound"]
+        op = "line"
+        new_source = source
+        f = dict(
+            op=op,
+            name=f["clone_name"],
+            port=f["clone_port"],
+            agent=entry["agent"],
+            role="relay",
+            target=target,
+            ip=entry["outbound"]["server"],
+            kind=inbound["type"],
+            method=inbound.get("method"),
+            sni=inbound.get("tls", {}).get("server_name", ""),
+        )
     if op == "local":
         if "local" in nodes:
             raise ValueError("本机已启用")
@@ -536,10 +564,9 @@ def change(nodes, f):
         n is not previous
         and n.get("agent") == agent
         and n["inbound"]["listen_port"] == i["listen_port"]
-        and n["inbound"]["listen"] == i["listen"]
         for n in nodes.values()
     ):
-        raise ValueError("监听地址和端口重复")
+        raise ValueError("该服务器的端口已被其他节点使用")
     nodes[id] = dict(
         previous or {},
         note=note,
@@ -547,6 +574,7 @@ def change(nodes, f):
         role=f["role"],
         agent=agent,
         target=target,
+        source=previous.get("source", "") if previous else new_source,
         inbound=i,
         outbound=o,
         dual=f["role"] == "exit" and f.get("dual") == "on",
@@ -564,7 +592,10 @@ def server_states(nodes):
                 else (
                     s
                     if desired_config(
-                        nodes, id, cores.get(id, {}).get("legacy_resolver", False)
+                        nodes,
+                        id,
+                        cores.get(id, {}).get("legacy_resolver", False),
+                        not cores.get(id, {}).get("legacy_listen", False),
                     )[1]
                     == r
                     else "待下发"
@@ -786,6 +817,10 @@ def index():
     return render_template(
         "index.html",
         nodes={i: nodes[i] for i in order},
+        exit_ids=sorted(
+            (i for i in order if nodes[i]["role"] == "exit"),
+            key=lambda i: not nodes[i].get("agent"),
+        ),
         states={i: states[i] for i in order if i in states},
         counts=Counter(n["agent"] for n in nodes.values() if n.get("agent")),
         strategy_labels={

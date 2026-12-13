@@ -327,7 +327,7 @@ wait_native(){
   return 1
 }
 fetch_native_agent(){
-  local base=https://github.com/ElanVoxx/SingboxGather/releases/download/agent-beta.4 file=sg-agent-linux-$arch
+  local base=https://github.com/ElanVoxx/SingboxGather/releases/download/agent-beta.5 file=sg-agent-linux-$arch
   curl -fsSL --retry 3 "$base/$file" -o "$stage/sg-agent"
   curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$stage/checksums"
   local sum

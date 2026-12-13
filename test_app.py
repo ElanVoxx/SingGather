@@ -29,6 +29,57 @@ def line(**kwargs):
 
 
 class Cases(unittest.TestCase):
+    def test_nat_and_parallel_relay(self):
+        from contract import validate_config
+
+        nodes = {k: dict(name=k, role="agent") for k in ("a", "b")}
+        panel.change(nodes, line())
+        original = list(nodes)[-1]
+        before = json.dumps(nodes[original])
+        panel.change(
+            nodes,
+            line(
+                agent="b", ip="192.0.2.8", name="exit", role="exit", kind="shadowsocks"
+            ),
+        )
+        target = list(nodes)[-1]
+        form = dict(
+            op="route",
+            id=original,
+            target=target,
+            mode="clone",
+            clone_name="via b",
+            clone_port="443",
+        )
+        with self.assertRaises(ValueError):
+            panel.change(nodes, form)
+        panel.change(nodes, dict(form, clone_port="444", source="192.0.2.5"))
+        clone = list(nodes)[-1]
+        self.assertEqual(json.dumps(nodes[original]), before)
+        self.assertNotEqual(
+            nodes[original]["outbound"]["uuid"], nodes[clone]["outbound"]["uuid"]
+        )
+        cfg = config(nodes, "a")
+        self.assertEqual([i["listen"] for i in cfg["inbounds"]], ["0.0.0.0"] * 2)
+        self.assertEqual(cfg["route"]["rules"][0]["inbound"], [clone])
+        self.assertEqual(cfg["outbounds"][1]["server"], "192.0.2.8")
+        self.assertEqual(
+            config(nodes, "b")["route"]["rules"][0]["source_ip_cidr"], ["192.0.2.5/32"]
+        )
+        with patch.object(panel, "cores", {}), patch.object(panel, "status", {}):
+            for cap, expected in [("0", "192.0.2.1"), ("1", "0.0.0.0")]:
+                reply = panel.heartbeat(
+                    nodes, "a", "", "", dict(core_state="running", wildcard_listen=cap)
+                )
+                self.assertEqual(reply["config"]["inbounds"][0]["listen"], expected)
+        panel.change(
+            nodes, line(name="v6", kind="shadowsocks", ip="2001:db8::1", port=445)
+        )
+        cfg = config(nodes, "a")
+        validate_config(cfg)
+        self.assertEqual(cfg["inbounds"][-1]["listen"], "::")
+        self.assertEqual(cfg["route"]["rules"][-1]["action"], "reject")
+
     def test_policy(self):
         for ip in ("192.0.2.1", "::ffff:192.0.2.1", "::", "example.org"):
             with self.assertRaises(ValueError):
@@ -369,7 +420,8 @@ class Cases(unittest.TestCase):
                 panel.change(nodes, dict(op="delete", id=target))
             with self.assertRaises(ValueError):
                 panel.change(nodes, line(name="bad", agent=target))
-        self.assertEqual(len(config(nodes, "a")["route"]["rules"]), 2)
+        rules = config(nodes, "a")["route"]["rules"]
+        self.assertEqual([r["action"] for r in rules], ["reject", "route"] * 2)
         if shutil.which("sing-box"):
             with tempfile.TemporaryDirectory() as d:
                 p = Path(d) / "test.json"
@@ -626,7 +678,7 @@ class Cases(unittest.TestCase):
             panel.change(nodes, line(op="edit", id=tag, port="8443"))
             panel.save(panel.store, nodes)
             cfg = panel.config(nodes, "a")
-            msg = "listen tcp 192.0.2.1:8443: bind: address already in use"
+            msg = "listen tcp 0.0.0.0:8443: bind: address already in use"
             self.assertEqual(agent.affected_tag(msg, cfg), tag)
             new = sync(rev=old).json["rev"]
             bad = dict(

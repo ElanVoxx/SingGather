@@ -41,8 +41,10 @@
 <h2>设置出口</h2><p class=muted>由 sing-box 将此入站路由到所选出口，不做端口转发。选择本机直出可解除中转。</p>
 <form method=post id=routeForm>{{action('route')}}
 <input type=hidden name=id>
-<select name=target>
-<option value="">本机直出（不经其他出口）</option>{% for id,n in nodes.items() if n.role=='exit' %}
+<label id=routeMode>操作<select name=mode><option value=replace>修改当前节点出口</option><option value=clone>保留直连，新增中转节点</option></select></label>
+<div id=cloneFields hidden>新节点名称<input name=clone_name maxlength=60 required disabled>新端口<input name=clone_port type=number min=1 max=65535 required disabled><small>沿用入口地址和协议，生成独立密钥。原直连节点不变。</small></div>
+出口<select name=target>
+<option value="">本机直出（不经其他出口）</option>{% for id in exit_ids %}{% set n=nodes[id] %}
 <option value="{{id}}" data-host="{{n.agent|default('')}}" data-family="{{'ipv6' if ':' in n.outbound.server else 'ipv4'}}">{{n.name}} · {{nodes[n.agent].name if n.agent else 'URL'}} · {{'落地（可直连）' if n.dual else '落地'}}</option>{% endfor %}</select>
 <label hidden id=sourceField>入口 VPS 实际出口 IP
 <input name=source placeholder="默认使用 Agent 上报地址，可手填"><small>自建落地仅允许来自绑定入口 IP 的连接。多 IP 或 NAT 主机请填写落地看到的源 IP。绑定期间不允许直连。</small></label><small id=routeHint></small>
@@ -92,9 +94,9 @@
 <label id=methodField>加密方法
 <select name=method>{% for m in ['aes-128-gcm','aes-256-gcm','chacha20-poly1305'] %}
 <option value="2022-blake3-{{m}}">{{m|upper}}</option>{% endfor %}</select></label>
-<div class=row><span>监听地址</span>
+<div class=row><span>节点对外 IP</span>
 <button type=button class=link onclick="refreshStatus().then(fillIP)">重新获取</button></div>
-<input name=ip required><small id=ipHint></small>
+<input name=ip required><small>IPv4 监听 0.0.0.0，IPv6 监听 ::。NAT 主机请填映射后的公网 IP。</small><small id=ipHint></small>
 端口
 <input name=port type=number min=1 max=65535 value=443 required>
 <div id=sniField>

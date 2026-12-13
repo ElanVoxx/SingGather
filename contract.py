@@ -80,6 +80,11 @@ def validate_config(c):
     check(route, dict(default_domain_resolver="system", final="direct", rules=[dict]))
     for rule in route["rules"]:
         shape = dict(inbound=[str], action="reject")
+        if rule["action"] == "reject" and rule.get("source_ip_cidr") == [
+            "0.0.0.0/0",
+            "::ffff:0:0/96",
+        ]:
+            shape.update(source_ip_cidr=[str])
         if rule["action"] == "route":
             shape.update(action="route", outbound=str)
             if "source_ip_cidr" in rule:

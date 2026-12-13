@@ -188,7 +188,12 @@ def main(local_sync=None):
                 if paused.exists()
                 else "running" if proc else "failed" if error else "starting"
             )
-            report = dict(core_state=state, version=version, direct_resolver="1")
+            report = dict(
+                core_state=state,
+                version=version,
+                direct_resolver="1",
+                wildcard_listen="1",
+            )
             if error == "apply" and reason:
                 report["reason"] = reason
                 if failed_tag:

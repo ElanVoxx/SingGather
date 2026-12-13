@@ -120,6 +120,27 @@ def test_native(token, key):
             return json.loads(request("/api/status")[1])["cores"]
 
         remote = next(k for k, v in status().items() if v["runtime"] == "Go · WSS")
+        # A non-local advertised IP must not be passed to bind(2).
+        request(
+            "/?page=nodes",
+            dict(
+                csrf=key,
+                op="line",
+                name="nat-test",
+                agent=remote,
+                role="exit",
+                kind="shadowsocks",
+                ip="192.0.2.33",
+                port=24123,
+            ),
+        )
+
+        def current_listeners():
+            current = json.loads(request("/api/config/" + remote)[1])["current"]
+            return current and current["config"]["inbounds"]
+
+        wait_for(current_listeners)
+        assert current_listeners()[0]["listen"] == "0.0.0.0"
         for cmd, state in [("pause", "paused"), ("resume", "running")]:
             request("/?page=servers", dict(csrf=key, op="control", cmd=cmd, id=remote))
             wait_for(lambda: status()[remote]["state"] == state)

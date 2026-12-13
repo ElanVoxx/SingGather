@@ -63,7 +63,7 @@ func port(v any) bool {
 func addr(v any) bool {
 	s, _ := v.(string)
 	a, e := netip.ParseAddr(s)
-	return e == nil && !a.IsUnspecified() && !a.IsMulticast() && !a.Is4In6() && a.Zone() == ""
+	return e == nil && !a.IsMulticast() && !a.Is4In6() && a.Zone() == ""
 }
 func cidr(v any) bool {
 	s, _ := v.(string)
@@ -73,6 +73,11 @@ func cidr(v any) bool {
 func route(v any) bool {
 	m, _ := v.(object)
 	s := shape{"inbound": []any{str}, "action": "reject"}
+	if m["action"] == "reject" {
+		if sources, ok := m["source_ip_cidr"].([]any); ok && len(sources) == 2 && sources[0] == "0.0.0.0/0" && sources[1] == "::ffff:0:0/96" {
+			s["source_ip_cidr"] = []any{str}
+		}
+	}
 	if m["action"] == "route" {
 		s["action"] = "route"
 		s["outbound"] = str

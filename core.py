@@ -106,7 +106,7 @@ def build(form, previous=None):
         or getattr(addr, "ipv4_mapped", None)
         or "%" in str(addr)
     ):
-        raise ValueError("请输入本机具体单播 IP")
+        raise ValueError("请输入节点对外访问的具体单播 IP")
     if role not in ("relay", "exit") or not 1 <= port <= 65535:
         raise ValueError("角色或端口无效")
     old = previous and previous["inbound"]["type"] == kind
@@ -220,7 +220,7 @@ def exit_key(tag, inbound):
 
 
 def source_for(entry, dest):
-    ip = ip_address(entry.get("source") or entry["inbound"]["listen"])
+    ip = ip_address(entry.get("source") or entry["outbound"]["server"])
     if ip.version != ip_address(dest["inbound"]["listen"]).version:
         return None
     if (
@@ -234,7 +234,7 @@ def source_for(entry, dest):
     return str(ip) + "/" + str(ip.max_prefixlen)
 
 
-def config(nodes, agent):
+def config(nodes, agent, wildcard=True):
     strategy = nodes.get(agent, {}).get("strategy", DEFAULT_STRATEGY)
     if strategy not in STRATEGIES:
         raise ValueError("不支持的域名解析策略")
@@ -252,7 +252,19 @@ def config(nodes, agent):
     for tag, n in nodes.items():
         if n.get("agent") != agent:
             continue
-        inbound = dict(n["inbound"], tag=tag)
+        # Stored IPs are advertised addresses, not necessarily local interfaces.
+        address = n["outbound"]["server"]
+        listen = ("::" if ":" in address else "0.0.0.0") if wildcard else address
+        inbound = dict(n["inbound"], tag=tag, listen=listen)
+        if listen == "::":
+            # A dual-stack socket can also accept IPv4-mapped clients.
+            rules.append(
+                dict(
+                    inbound=[tag],
+                    action="reject",
+                    source_ip_cidr=["0.0.0.0/0", "::ffff:0:0/96"],
+                )
+            )
         if n["role"] == "exit" and (not n.get("dual") or tag in bindings):
             if inbound["type"] == "shadowsocks":
                 inbound["password"] = exit_key(tag, inbound)

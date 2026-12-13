@@ -193,7 +193,7 @@ func (e *engine) report() url.Values {
 	} else if e.failure != "" {
 		state = "failed"
 	}
-	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}}
+	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}}
 	if e.failure != "" {
 		f.Set("error", "apply")
 		f.Set("reason", e.failure)
