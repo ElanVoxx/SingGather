@@ -161,13 +161,6 @@ func run() error {
 		}
 		return nil
 	}
-	if cmd == "backup" {
-		if len(os.Args) != 3 {
-			return errors.New("backup 需要未占用的输出路径")
-		}
-		_, err = db.Exec("VACUUM INTO ?", os.Args[2])
-		return err
-	}
 	if cmd != "serve" {
 		return errors.New("未知操作")
 	}

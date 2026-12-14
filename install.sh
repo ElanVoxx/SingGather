@@ -71,9 +71,7 @@ if [[ ${1:-} == --verify-core ]]; then
   exit 0
 fi
 [[ $EUID == 0 ]] || { echo '请使用 root'; exit 1; }
-if [[ ${1:-} == --backup || ${1:-} == --restore ]]; then
-  role=1; op=${1#--}
-elif [[ ${1:-} == --enroll ]]; then
+if [[ ${1:-} == --enroll ]]; then
   role=2
   op=1
   panel=${2:-}
@@ -82,6 +80,7 @@ elif [[ ${1:-} == --enroll ]]; then
   [[ ! -f $base_dir/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
   SG_IMAGE=ghcr.io/elanvoxx/singgather:v${release_version}
 else
+  [[ -z ${1:-} || $1 == --stdin ]] || { echo "不支持此参数。备份与恢复请使用面板设置。";exit 1; }
   if [[ ${1:-} != --stdin ]];then exec </dev/tty;fi
   echo "SingGather · 星聚 v$release_version | 1 面板   2 Agent"
   read -rp '选择服务 [1，0 退出]: ' role
@@ -94,7 +93,7 @@ esac
 name=sg-$service
 dir=$base_dir/$service
 image=singgather:local
-if [[ ${1:-} != --enroll && ${1:-} != --backup && ${1:-} != --restore ]]; then
+if [[ ${1:-} != --enroll ]]; then
   if [[ $role == 1 ]]; then
     echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码'
   else
@@ -594,9 +593,7 @@ if [[ $role == 2 ]]; then
   exit 0
 fi
 
-# Panel snapshots include the SQLite database and the local port.
-backup_root=/var/backups/singgather
-[[ ! -L $dir && ! -L $backup_root ]] || { echo '拒绝使用符号链接目录'; exit 1; }
+[[ ! -L $dir ]] || { echo '拒绝使用符号链接目录'; exit 1; }
 validate_panel(){
   [[ -f $dir/settings && ! -L $dir/settings ]] || { echo '未安装面板';return 1; }
   [[ $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' "$name") == "$dir" ]] || { echo '面板数据挂载不匹配，未修改容器'; return 1; }
@@ -630,6 +627,10 @@ launch(){
     --log-driver json-file --log-opt max-size=5m --log-opt max-file=3 \
     --security-opt no-new-privileges --cap-drop ALL --cap-add NET_BIND_SERVICE \
     -e "PORT=$port" -v "$dir:/app/data" "${core_args[@]}" "$image") || return 1
+  wait_panel "$1"
+}
+wait_panel(){
+  local i
   for ((i=0;i<30;i++)); do
     if docker exec "$1" sg-server health >/dev/null 2>&1;then return 0; fi
     sleep 1
@@ -637,26 +638,6 @@ launch(){
   docker logs --tail 15 "$1" >&2 || true
   return 1
 }
-# Delete only explicitly marked automatic generations after the new panel is healthy.
-prune_auto(){
-  local parent=$1 prefix=$2 keep=$3 marker candidate i=0
-  local -a generations=()
-  for marker in "$parent"/"$prefix"-????????/.sg-auto;do
-    [[ -f $marker && ! -L $marker ]] || continue
-    candidate=${marker%/*}
-    [[ ! -L $candidate && ${candidate##*/} =~ ^${prefix}-[[:alnum:]]{8}$ ]] || continue
-    [[ $(cat "$marker") == "singgather:$prefix:${candidate##*/}" ]] || continue
-    generations+=("$(stat -c %y "$marker") $candidate")
-  done
-  if (( ${#generations[@]} <= keep ));then return;fi
-  while read -r candidate;do
-    ((++i <= keep)) && continue
-    candidate=${candidate##* }
-    [[ $candidate == "$parent/$prefix-"???????? && ! -L $candidate ]] || continue
-    rm -rf --one-file-system -- "$candidate"
-  done < <(printf '%s\n' "${generations[@]}" | LC_ALL=C sort -r)
-}
-mark_auto(){ printf 'singgather:%s:%s\n' "$1" "${2##*/}" > "$2/.sg-auto"; }
 clean_stage(){
   if [[ ${stage:-} == "$base_dir/stage-"???????? && -d $stage && ! -L $stage ]];then
     rm -rf --one-file-system -- "$stage"
@@ -671,75 +652,56 @@ initial_cleanup(){
   exit "$rc"
 }
 
-snapshot(){
-  install -d -m700 "$backup_root" || return 1
-  snapshot_dir=$(mktemp -d "$backup_root/snapshot-XXXXXXXX") || return 1
-  require_sqlite || return 1
-  docker run --rm --network none -v "$dir:/app/data" -v "$snapshot_dir:/snapshot" "$image" backup /snapshot/singgather.sqlite || return 1
-  cp "$dir/settings" "$snapshot_dir/" || return 1
-  (cd "$snapshot_dir" && sha256sum settings singgather.sqlite > SHA256SUMS) || return 1
-  echo "已备份到 $snapshot_dir（包含凭证，请妥善保管）"
+# Keep the original directory untouched until the new panel is healthy.
+rollback_failed(){
+  echo "回退未完成，已停止清理。请检查 $dir、$stage 和容器 $name / $old_name。" >&2
+  exit 1
 }
-# Staging and the active directory are on the same filesystem. Do not change
-# the old container or its mounts until the replacement has been validated.
 rollback(){
   local rc=$?
   trap - EXIT
-  if [[ ${swapping:-0} == 1 ]]; then
-    echo '切换中止，恢复原面板…' >&2
-    if [[ -n ${started_id:-} ]];then docker rm -f "$started_id" >/dev/null || exit 1;fi
-    if [[ -d $previous ]];then
-      if [[ -d $dir ]];then mv -- "$dir" "$stage" || exit 1;fi
-      mv -- "$previous" "$dir" || exit 1
+  if [[ $swapping == 1 ]]; then
+    echo '更新中止，恢复原面板…' >&2
+    if [[ -n $started_id ]];then docker rm -f "$started_id" >/dev/null || rollback_failed;fi
+    if [[ -d $stage/original ]];then
+      if [[ -d $dir ]];then mv -T -- "$dir" "$stage/failed" || rollback_failed;fi
+      mv -T -- "$stage/original" "$dir" || rollback_failed
     fi
-    if docker inspect "$old_name" >/dev/null 2>&1;then docker rename "$old_name" "$name" || exit 1;fi
-    docker start "$name" >/dev/null || exit 1
+    if docker inspect "$old_name" >/dev/null 2>&1;then docker rename "$old_name" "$name" || rollback_failed;fi
+    docker start "$name" >/dev/null || rollback_failed
+    wait_panel "$name" || rollback_failed
+    echo '原面板已恢复并通过健康检查。' >&2
   fi
   clean_stage
   exit "$rc"
 }
 switch_panel(){
-  local action=$1 input=${2:-} bin
+  local bin next
   candidate=$name-next;old_name=$name-old
   if docker inspect "$candidate" >/dev/null 2>&1 || docker inspect "$old_name" >/dev/null 2>&1;then echo '已有未完成的切换，请先检查容器';return 1;fi
-  trap rollback EXIT
-  stage=$(mktemp -d "$base_dir/stage-XXXXXXXX");previous="$base_dir/previous-${stage: -8}"
-  [[ ! -e $previous ]] || return 1
   require_sqlite
-  bin=${core_args[1]%%:*};[[ $bin == "$dir"/sing-box-* && -f $bin ]] || { echo '非标准核心挂载，未切换';return 1; }
-  install -m755 "$bin" "$stage/${bin##*/}"
+  bin=${core_args[1]%%:*};[[ $bin == "$dir"/sing-box-* && -f $bin && ! -L $bin ]] || { echo '非标准核心挂载，未切换';return 1; }
+  stage=$(mktemp -d "$base_dir/stage-XXXXXXXX")
+  trap rollback EXIT
+  next=$stage/next
   swapping=1
   docker stop -t 35 "$name" >/dev/null
-  snapshot
-  if [[ $action == update ]];then
-    input=$snapshot_dir
-    if [[ -f $dir/local/live.json ]];then
-      install -d -m700 "$stage/local"
-      for file in live.json state.json paused;do
-        if [[ -f $dir/local/$file && ! -L $dir/local/$file ]];then install -m600 "$dir/local/$file" "$stage/local/$file";fi
-      done
-    fi
-  fi
-  cp "$input/singgather.sqlite" "$input/settings" "$stage/"
-  read_port "$stage"
-  docker run --rm --network none -v "$stage:/app/data" "${core_args[@]}" "$image" verify
-  if [[ -f $stage/local/live.json ]];then
-    docker run --rm --network none -v "$stage:/app/data" "${core_args[@]}" "$image" verify-local
+  # Copy only while the sole writer is stopped, including any SQLite sidecars.
+  cp -a -- "$dir" "$next"
+  read_port "$next"
+  docker run --rm --network none -v "$next:/app/data" "${core_args[@]}" "$image" verify
+  if [[ -f $next/local/live.json ]];then
+    docker run --rm --network none -v "$next:/app/data" "${core_args[@]}" "$image" verify-local
   fi
   docker rename "$name" "$old_name"
-  mv -- "$dir" "$previous"
-  mv -- "$stage" "$dir"
+  mv -T -- "$dir" "$stage/original"
+  mv -T -- "$next" "$dir"
   launch "$candidate"
   docker rename "$candidate" "$name"
   swapping=0;trap - EXIT
-  docker rm "$old_name" >/dev/null
-  if [[ $action == update ]];then
-    mark_auto snapshot "$snapshot_dir"
-    mark_auto previous "$previous"
-    prune_auto "$backup_root" snapshot 3
-    prune_auto "$base_dir" previous 1
-  fi
-  echo "面板切换成功，原目录保留在 $previous"
+  docker rm "$old_name" >/dev/null || { echo "旧容器移除失败，临时目录保留在 $stage" >&2;return 1; }
+  clean_stage
+  echo '面板更新成功，已清理本次升级的临时数据。'
 }
 case $op in
   1)
@@ -766,10 +728,10 @@ case $op in
     [[ -z $generated ]] || printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"
     echo "面板: http://127.0.0.1:$port";;
   2)
-    validate_panel;require_sqlite;build;keep_core;switch_panel update;;
+    validate_panel;require_sqlite;build;keep_core;switch_panel;;
   3)
     validate_panel;require_sqlite
-    read -rp '永久删除面板容器和当前 SQLite 数据？保留备份和独立 Agent。输入 DELETE: ' yes
+    read -rp '永久删除面板容器和当前 SQLite 数据？不影响本地下载的备份和独立 Agent。输入 DELETE: ' yes
     [[ $yes == DELETE ]] || exit 1
     docker rm -f "$name"
     rm -rf -- "${base_dir:?}/panel"
@@ -781,20 +743,7 @@ case $op in
     password
     [[ -z $generated ]] || printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"
     docker start "$name" >/dev/null;trap - EXIT;;
-  backup)
-    validate_panel;require_sqlite;current_image
-    snapshot;;
-  restore)
-    validate_panel;require_sqlite;current_image;keep_core
-    read -rp '备份目录名称（snapshot-...）：' input
-    [[ $input =~ ^snapshot-[[:alnum:]]{8}$ ]] || exit 1
-    input=$backup_root/$input
-    [[ -d $input && ! -L $input && -f $input/singgather.sqlite && -f $input/settings ]] || exit 1
-    (cd "$input" && sha256sum settings singgather.sqlite | cmp - SHA256SUMS)
-    read -rp '恢复前将自动备份当前数据，输入 RESTORE 确认：' confirm
-    [[ $confirm == RESTORE ]] || exit 1
-    switch_panel restore "$input";;
   *) exit 1;;
 esac
-if [[ $op == 1 || $op == 2 || $op == restore ]];then setup_ufw panel;fi
+if [[ $op == 1 || $op == 2 ]];then setup_ufw panel;fi
 echo '完成'

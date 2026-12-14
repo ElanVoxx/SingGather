@@ -71,7 +71,6 @@ jobs:
           printf 'test-demo-only\n' | docker run --rm --network none -i -v panel-files:/app/data sg-release password
           docker run --network none -d --cap-drop ALL --name sg-test -v panel-files:/app/data sg-release
           docker run --rm -i --network container:sg-test python:3.13-alpine python - < ci/server_smoke.py
-          docker exec sg-test sg-server backup /app/data/snapshot.sqlite
           docker restart -t 35 sg-test
           docker run --rm -i --network container:sg-test -e SG_RESTARTED=1 python:3.13-alpine python - < ci/server_smoke.py
       - name: Verify native Agent enrollment and WSS wakeup
@@ -82,7 +81,7 @@ jobs:
             ln -s /usr/local/bin/sing-box /opt/singgather/native/bin/sing-box
             exec /tests/server.test -test.run "^TestNativeEnrollment$" -test.v -test.timeout=55s
           ' 2>&1 | tee /tmp/native.log || { echo "::error::$(tail -n 6 /tmp/native.log | tr '\n' ' ')"; exit 1; }
-      - name: Exercise menu install, backup, restore, update and removal on runner
+      - name: Exercise menu install, update, rollback and removal on runner
         run: |
           set -o pipefail
           sudo env GITHUB_ACTIONS=true bash ci/installer.sh 2>&1 | tee /tmp/installer.log || { echo "::error::Installer test failed: $(tail -n 5 /tmp/installer.log | tr '\n' ' ')"; exit 1; }

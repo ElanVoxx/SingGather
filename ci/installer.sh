@@ -11,10 +11,10 @@ if menu 1 1 18742 wrong;then echo 'Short password accepted';exit 1;fi
 menu 1 1 18742 short 'test-demo-only' 'test-demo-only'
 [[ $(docker inspect -f '{{.HostConfig.LogConfig.Type}}' sg-panel) == json-file ]]
 check
-bash install.sh --backup
-snapshot=$(basename "$(find /var/backups/singgather -name 'snapshot-*' -type d -print -quit)")
+for arg in --backup --restore;do
+  if bash install.sh "$arg";then echo 'Unexpected SSH backup command';exit 1;fi
+done
 menu 1 4 'test-second-only' 'test-second-only'
-printf '%s\n' "$snapshot" RESTORE | bash install.sh --restore
 check
 # Verify the local core survives an upgrade with a persisted pause marker.
 python3 - <<'PY'
@@ -22,7 +22,7 @@ import http.cookiejar,urllib.request,urllib.parse,json,time
 client=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(secure_protocols=('http',)))))
 def call(path,**args):
  with client.open('http://127.0.0.1:18742/api/'+path,urllib.parse.urlencode(args).encode() if args else None,timeout=4) as res:return json.load(res)
-key=call('login',csrf=call('session')['csrf'],password='test-demo-only')['csrf']
+key=call('login',csrf=call('session')['csrf'],password='test-second-only')['csrf']
 call('change',csrf=key,op='local')
 for i in range(80):
  if call('status')['states']['local']=='已同步':break
@@ -34,18 +34,31 @@ for i in range(80):
 else:raise RuntimeError('pause failed')
 PY
 sha256sum /opt/singgather/panel/local/live.json >/tmp/sg-live.sha
-for i in 1 2 3 4;do menu 1 2;check;done
-sha256sum -c /tmp/sg-live.sha
-test -f /opt/singgather/panel/local/paused
-test -f "/var/backups/singgather/$snapshot/singgather.sqlite"
-test "$(find /var/backups/singgather -name .sg-auto | wc -l)" -eq 3
-test "$(find /opt/singgather -name .sg-auto | wc -l)" -eq 1
-# An invalid candidate must fail before replacing the running SQLite installation.
-# Force a failed staging check using a snapshot with invalid contents.
-invalid=$(mktemp -d /var/backups/singgather/snapshot-XXXXXXXX)
-printf 'not a database' > "$invalid/singgather.sqlite"
-echo PORT=18742 > "$invalid/settings"
-(cd "$invalid" && sha256sum settings singgather.sqlite > SHA256SUMS)
-if printf '%s\n' "${invalid##*/}" RESTORE | bash install.sh --restore; then echo 'Expected rollback'; exit 1; fi
+clean(){
+  [[ ! -e /var/backups/singgather ]]
+  [[ -z $(find /opt/singgather -maxdepth 1 \( -name 'stage-*' -o -name 'previous-*' \) -print -quit) ]]
+  sha256sum -c /tmp/sg-live.sha
+  test -f /opt/singgather/panel/local/paused
+}
+for i in 1 2;do menu 1 2;check;clean;done
+# Fail after the candidate has started, then exercise a failed rollback as well.
+orig=$(docker inspect -f '{{.Id}}' sg-panel)
+shim=$(mktemp -d)
+export REAL_DOCKER=$(command -v docker)
+cat >"$shim/docker" <<'SH'
+#!/bin/bash
+if [[ $* == 'rename sg-panel-next sg-panel' ]];then exit 1;fi
+if [[ $* == 'start sg-panel' && ${FAIL_RESTART:-} == yes ]];then exit 1;fi
+exec "$REAL_DOCKER" "$@"
+SH
+chmod 700 "$shim/docker"
+if PATH="$shim:$PATH" menu 1 2;then echo 'Expected rollback';exit 1;fi
+check;clean
+[[ $(docker inspect -f '{{.Id}}' sg-panel) == "$orig" ]]
+if PATH="$shim:$PATH" FAIL_RESTART=yes menu 1 2;then echo 'Expected failed rollback';exit 1;fi
+[[ $(docker inspect -f '{{.State.Running}}' sg-panel) == false ]]
+test -s /opt/singgather/stage-????????/failed/singgather.sqlite
+test -s /opt/singgather/panel/singgather.sqlite
+docker start sg-panel
 check
 menu 1 3 DELETE

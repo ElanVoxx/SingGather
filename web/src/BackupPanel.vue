@@ -116,10 +116,10 @@ async function submit() {
   <section class="pad preferences backups">
     <h2>备份与恢复</h2>
     <p>
-      加密保存服务器、节点、密钥、规则集和面板设置，不包含管理员密码和监听端口。
+      加密备份下载到当前设备，VPS 不保留备份文件。包含服务器、节点、密钥、规则集和面板设置，不含管理员密码和监听端口。
     </p>
     <div class="actions">
-      <button @click="open('export')">下载备份</button
+      <button @click="open('export')">下载到本地</button
       ><button class="soft" @click="open('restore')">恢复备份</button>
     </div>
     <small role="status" v-if="message">{{ message }}</small>
@@ -135,7 +135,7 @@ async function submit() {
       <p class="error" v-if="error">{{ error }}</p>
       <template v-if="!summary"
         ><label v-if="kind === 'restore'"
-          >选择 .sgbackup 文件<input
+          >选择本地 .sgbackup 文件<input
             type="file"
             accept=".sgbackup"
             required
