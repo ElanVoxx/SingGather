@@ -15,7 +15,7 @@ apt-get update && apt-get install -y curl ca-certificates
 curl -fsSL https://github.com/ElanVoxx/SingGather/releases/latest/download/install.sh -o /root/sg.sh && bash /root/sg.sh
 ```
 
-选择 **1 面板 → 1 完整安装**。端口和密码都可以直接回车，默认端口为 `8090`，随机生成的密码只显示一次。
+选择 **1 面板 → 1 完整安装**。端口和密码都可以直接回车，默认端口为 `8090`，随机生成的密码只显示一次。新安装会生成随机安全入口，请保存路径，使用 `https://你的域名/入口密钥/` 登录。忘记路径时运行安装脚本选 **1 → 5**。
 
 ### 2. 配置 HTTPS
 

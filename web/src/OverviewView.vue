@@ -92,6 +92,71 @@ const historyPaths = computed(() => {
       ><b>{{ v[1] }}</b></a
     >
   </div>
+  <div class="dashgrid monitors">
+    <section>
+      <div class="panelHead row">
+        <h2>中转延迟</h2>
+        <small>入口 → 落地 · 最近 12 次</small>
+      </div>
+      <div class="monitorList" v-if="routes.length">
+        <button
+          v-for="r in routes"
+          :key="r.node.id"
+          class="monitorRow"
+          @click="go('nodes', r.node.agent)"
+        >
+          <span class="monitorName"
+            ><strong>{{ r.host }} → {{ r.exit }}</strong
+            ><small>{{ r.node.name }} · 入口端口 {{ r.node.port }}</small></span
+          >
+          <LatencyBlocks :samples="samples(r.node)" :status="delay(r.node)" />
+        </button>
+      </div>
+      <p class="empty" v-else>暂无中转线路</p>
+    </section>
+    <section>
+      <div class="panelHead row">
+        <h2>服务器心跳</h2>
+        <small>Agent 状态 · 上次上报</small>
+      </div>
+      <div class="monitorList" v-if="servers.length">
+        <button
+          class="monitorRow"
+          v-for="a in servers"
+          :key="a.id"
+          @click="go('servers')"
+        >
+          <span class="monitorName"
+            ><strong>{{ a.name }}</strong
+            ><small
+              >sing-box · {{ coreLabel(a.id)
+              }}{{
+                panel.states[a.id] === "应用失败" ? " · 应用失败" : ""
+              }}</small
+            ></span
+          >
+          <span class="pulse"
+            ><span
+              class="badge"
+              :class="{
+                gray: panel.seen[a.id] == null,
+                down: panel.seen[a.id] != null && panel.states[a.id] === '离线',
+              }"
+              >●
+              {{
+                panel.seen[a.id] == null
+                  ? "未上报"
+                  : panel.states[a.id] === "离线"
+                    ? "离线"
+                    : "在线"
+              }}</span
+            ><small>{{ age(panel.seen[a.id]) }}</small></span
+          >
+        </button>
+      </div>
+      <p v-else class="empty">暂无服务器</p>
+    </section>
+  </div>
   <section>
     <div class="panelHead row">
       <h2>本机资源</h2>
@@ -164,72 +229,6 @@ const historyPaths = computed(() => {
           <dd>{{ v }}</dd>
         </div>
       </dl>
-    </section>
-  </div>
-
-  <div class="dashgrid monitors">
-    <section>
-      <div class="panelHead row">
-        <h2>中转延迟</h2>
-        <small>入口 → 落地 · 最近 12 次</small>
-      </div>
-      <div class="monitorList" v-if="routes.length">
-        <button
-          v-for="r in routes"
-          :key="r.node.id"
-          class="monitorRow"
-          @click="go('nodes', r.node.agent)"
-        >
-          <span class="monitorName"
-            ><strong>{{ r.host }} → {{ r.exit }}</strong
-            ><small>{{ r.node.name }} · 入口端口 {{ r.node.port }}</small></span
-          >
-          <LatencyBlocks :samples="samples(r.node)" :status="delay(r.node)" />
-        </button>
-      </div>
-      <p class="empty" v-else>暂无中转线路</p>
-    </section>
-    <section>
-      <div class="panelHead row">
-        <h2>服务器心跳</h2>
-        <small>Agent 状态 · 上次上报</small>
-      </div>
-      <div class="monitorList" v-if="servers.length">
-        <button
-          class="monitorRow"
-          v-for="a in servers"
-          :key="a.id"
-          @click="go('servers')"
-        >
-          <span class="monitorName"
-            ><strong>{{ a.name }}</strong
-            ><small
-              >sing-box · {{ coreLabel(a.id)
-              }}{{
-                panel.states[a.id] === "应用失败" ? " · 应用失败" : ""
-              }}</small
-            ></span
-          >
-          <span class="pulse"
-            ><span
-              class="badge"
-              :class="{
-                gray: panel.seen[a.id] == null,
-                down: panel.seen[a.id] != null && panel.states[a.id] === '离线',
-              }"
-              >●
-              {{
-                panel.seen[a.id] == null
-                  ? "未上报"
-                  : panel.states[a.id] === "离线"
-                    ? "离线"
-                    : "在线"
-              }}</span
-            ><small>{{ age(panel.seen[a.id]) }}</small></span
-          >
-        </button>
-      </div>
-      <p v-else class="empty">暂无服务器</p>
     </section>
   </div>
 </template>

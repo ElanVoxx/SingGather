@@ -5,10 +5,22 @@ import LogsView from "./LogsView.vue";
 import RulesView from "./RulesView.vue";
 import BackupPanel from "./BackupPanel.vue";
 import LatencyBlocks from "./LatencyBlocks.vue";
+import ExitPicker from "./ExitPicker.vue";
 import DomainInput from "./DomainInput.vue";
 import { vSort } from "./sort";
 type Dict = Record<string, any>;
 const origin = location.origin;
+const locationPath = location.pathname;
+function randomEntry() {
+  prefs.value.entry = Array.from(
+    crypto.getRandomValues(new Uint8Array(16)),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+  settingsResult.value = undefined;
+}
+const entryURL = computed(
+  () => origin + "/" + (prefs.value.entry ? prefs.value.entry + "/" : ""),
+);
 const pages: Record<string, string> = {
   overview: "概览",
   servers: "服务器",
@@ -112,13 +124,6 @@ const portConflict = computed(
     form.value.mode === "clone" &&
     usedPorts.value.includes(Number(form.value.clone_port)),
 );
-function familyTag(host: string) {
-  return host.includes(":")
-    ? "【V6】"
-    : /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)
-      ? "【V4】"
-      : "【域名】";
-}
 const logs = computed(() =>
   panel.value.events.filter(
     (e: Dict) =>
@@ -173,7 +178,7 @@ function go(key: string, host = "", server = "") {
   history.pushState(
     {},
     "",
-    `/?page=${key}${server ? "&server=" + encodeURIComponent(server) : ""}${host ? "#" + host : ""}`,
+    `./?page=${key}${server ? "&server=" + encodeURIComponent(server) : ""}${host ? "#" + host : ""}`,
   );
   decodePage();
   refresh(!panel.value.prefs.hours);
@@ -190,7 +195,7 @@ async function api(path: string, data?: Dict) {
         body.set(k, String(v));
     }
   }
-  const r = await fetch("/api/" + path, data ? { method: "POST", body } : {});
+  const r = await fetch("./api/" + path, data ? { method: "POST", body } : {});
   let d: Dict;
   try {
     d = await r.json();
@@ -262,7 +267,7 @@ async function login() {
 }
 async function logout() {
   await api("logout", {});
-  location.replace("/");
+  location.replace("./");
 }
 function back() {
   decodePage();
@@ -381,12 +386,24 @@ function show(heading: string, value: string) {
 const settingsResult = ref<{ ok: boolean; message: string }>();
 async function saveSettings() {
   if (busy.value) return;
+  const changingEntry = prefs.value.entry !== panel.value.prefs.entry;
+  if (
+    changingEntry &&
+    !confirm(
+      `新面板地址：${entryURL.value}\n请先保存新地址。所有登录会话将失效，确认更改？`,
+    )
+  )
+    return;
   busy.value = true;
   error.value = "";
   settingsResult.value = undefined;
   try {
     const result = await api("preferences", prefs.value);
     if (!result.saved || !result.prefs) throw Error("未收到保存确认");
+    if (changingEntry) {
+      location.replace(entryURL.value);
+      return;
+    }
     panel.value.prefs = result.prefs;
     prefs.value = { ...result.prefs };
     settingsResult.value = { ok: true, message: "设置已保存" };
@@ -630,7 +647,9 @@ function sortRows(ids: string[]) {
 </script>
 <template>
   <section v-if="!session.admin" class="login">
-    <div class="brand"><img src="/icon.svg" width="32" />SingGather</div>
+    <div class="brand">
+      <img :src="locationPath + 'icon.svg'" width="32" />SingGather
+    </div>
     <p class="error" v-if="error">{{ error }}</p>
     <form @submit.prevent="login">
       <label
@@ -644,11 +663,13 @@ function sortRows(ids: string[]) {
   </section>
   <template v-else>
     <aside>
-      <div class="brand"><img src="/icon.svg" width="30" />SingGather</div>
+      <div class="brand">
+        <img :src="locationPath + 'icon.svg'" width="30" />SingGather
+      </div>
       <a
         v-for="(label, k) in pages"
         :key="k"
-        :href="'/?page=' + k"
+        :href="locationPath + '?page=' + k"
         :class="{ active: page === k }"
         @click.prevent="go(k)"
         >{{ label }}</a
@@ -722,7 +743,7 @@ function sortRows(ids: string[]) {
             <input class="search" placeholder="搜索" v-model="query" />
           </div>
           <div class="scroll">
-            <table>
+            <table :class="{ serverTable: page === 'servers' }">
               <thead>
                 <tr>
                   <th
@@ -985,6 +1006,30 @@ function sortRows(ids: string[]) {
             ><label class="check"
               ><input type="checkbox" v-model="prefs.secure" />仅 HTTPS
               Cookie（请先确认 HTTPS 正常）</label
+            >
+            <h2>安全入口</h2>
+            <label for="entryKey">入口密钥</label>
+            <div class="entryEdit">
+              <input
+                id="entryKey"
+                v-model.trim="prefs.entry"
+                placeholder="留空关闭安全入口"
+                autocomplete="off"
+                spellcheck="false"
+                pattern="[A-Za-z0-9_\-]+"
+                title="仅允许英文字母、数字、短横线和下划线"
+              /><button type="button" class="soft" @click="randomEntry">
+                随机生成
+              </button>
+            </div>
+            <div class="entryEdit">
+              <small>{{ entryURL }}</small
+              ><button type="button" class="link" @click="copy(entryURL)">
+                复制地址
+              </button>
+            </div>
+            <small
+              >只填路径名，不带斜杠。留空恢复根地址。修改后需重新登录，入口不能替代密码。</small
             >
             <h2>远程 Agent 空闲心跳</h2>
             <small
@@ -1301,9 +1346,7 @@ function sortRows(ids: string[]) {
             /></label>
             <small class="error" v-if="portConflict" role="alert"
               >端口
-              {{
-                form.clone_port
-              }}
+              {{ form.clone_port }}
               已被该服务器的节点使用，请换一个端口。</small
             >
             <label
@@ -1320,24 +1363,14 @@ function sortRows(ids: string[]) {
                 v-model="form.inherit"
               />复制原节点认证信息</label
             ></template
-          ><label
-            >落地节点<select
-              v-model="form.target"
-              :required="form.mode === 'clone'"
-              @change="fillExit()"
-            >
-              <option value="">
-                {{ form.mode === "clone" ? "请选择落地节点" : "本机直出" }}
-              </option>
-              <optgroup v-for="g in exitGroups" :key="g.id" :label="g.name">
-                <option v-for="x in g.items" :key="x.id" :value="x.id">
-                  {{ x.name }} {{ familyTag(x.server) }} ·
-                  {{ x.kind === "socks" ? "SOCKS5" : "SS2022"
-                  }}{{ x.note ? " · " + x.note : "" }}
-                </option>
-              </optgroup>
-            </select></label
-          >
+          ><ExitPicker
+            :groups="exitGroups"
+            :clone="form.mode === 'clone'"
+            :model-value="form.target"
+            @update:model-value="
+              form.target = $event;
+              fillExit();
+            " />
           <p class="notice" v-if="!exitGroups.length">
             暂无可用落地。请在其他服务器创建落地节点，或导入非直连 URL。
           </p>

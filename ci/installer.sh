@@ -11,6 +11,10 @@ if menu 1 1 18742 wrong;then echo 'Short password accepted';exit 1;fi
 menu 1 1 18742 short 'test-demo-only' 'test-demo-only'
 [[ $(docker inspect -f '{{.HostConfig.LogConfig.Type}}' sg-panel) == json-file ]]
 check
+entry=$(docker exec sg-panel sg-server entry)
+[[ $entry =~ ^/[0-9a-f]{32}/$ ]]
+export SG_TEST_ENTRY=$entry
+menu 1 5 | grep -Fx "$entry"
 for arg in --backup --restore;do
   if bash install.sh "$arg";then echo 'Unexpected SSH backup command';exit 1;fi
 done
@@ -18,10 +22,10 @@ menu 1 4 'test-second-only' 'test-second-only'
 check
 # Verify the local core survives an upgrade with a persisted pause marker.
 python3 - <<'PY'
-import http.cookiejar,urllib.request,urllib.parse,json,time
+import os,http.cookiejar,urllib.request,urllib.parse,json,time
 client=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(secure_protocols=('http',)))))
 def call(path,**args):
- with client.open('http://127.0.0.1:18742/api/'+path,urllib.parse.urlencode(args).encode() if args else None,timeout=4) as res:return json.load(res)
+ with client.open('http://127.0.0.1:18742'+os.environ['SG_TEST_ENTRY']+'api/'+path,urllib.parse.urlencode(args).encode() if args else None,timeout=4) as res:return json.load(res)
 key=call('login',csrf=call('session')['csrf'],password='test-second-only')['csrf']
 call('change',csrf=key,op='local')
 for i in range(80):
@@ -40,7 +44,7 @@ clean(){
   sha256sum -c /tmp/sg-live.sha
   test -f /opt/singgather/panel/local/paused
 }
-for i in 1 2;do menu 1 2;check;clean;done
+for i in 1 2;do menu 1 2;check;clean;[[ $(docker exec sg-panel sg-server entry) == "$entry" ]];done
 # Fail after the candidate has started, then exercise a failed rollback as well.
 orig=$(docker inspect -f '{{.Id}}' sg-panel)
 shim=$(mktemp -d)

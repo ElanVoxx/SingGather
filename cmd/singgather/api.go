@@ -11,6 +11,7 @@ import (
 	"golang.org/x/crypto/scrypt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,7 +91,7 @@ func (s *server) session(w http.ResponseWriter, r *http.Request, create bool) (s
 	return key, sess
 }
 func (s *server) cookie(w http.ResponseWriter, id string) {
-	http.SetCookie(w, &http.Cookie{Name: "sg_session", Value: id, HttpOnly: true, Secure: s.Prefs.Secure, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: s.Prefs.Hours * 3600})
+	http.SetCookie(w, &http.Cookie{Name: "sg_session", Value: id, HttpOnly: true, Secure: s.Prefs.Secure, SameSite: http.SameSiteStrictMode, Path: entryPath(s.Prefs.Entry), MaxAge: s.Prefs.Hours * 3600})
 }
 func (s *server) confirmPassword(w http.ResponseWriter, r *http.Request) bool {
 	s.mu.Lock()
@@ -122,6 +123,10 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, key string) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, ok := s.sessions[key]; !ok {
+		fail(w, 403, "请刷新页面重新登录")
+		return
+	}
 	delete(s.sessions, key)
 	key = token(32)
 	sess := session{token(24), now, true}
@@ -205,6 +210,15 @@ func (s *server) mutate(f url.Values) (M, error) {
 	}
 	return out, nil
 }
+
+var entryPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+func entryPath(entry string) string {
+	if entry == "" {
+		return "/"
+	}
+	return "/" + entry + "/"
+}
 func (s *server) preferences(f url.Values) error {
 	h, _ := strconv.Atoi(f.Get("hours"))
 	a, _ := strconv.Atoi(f.Get("attempts"))
@@ -213,7 +227,14 @@ func (s *server) preferences(f url.Values) error {
 		return errors.New("无效设置")
 	}
 	next := s.State
-	next.Prefs = Prefs{h, a, i, f.Get("sharing") == "on", f.Get("secure") == "on"}
+	entry := s.Prefs.Entry
+	if f.Has("entry") {
+		entry = f.Get("entry")
+	}
+	if entry != "" && (!entryPattern.MatchString(entry) || slices.Contains([]string{"api", "agent", "sync", "share", "install", "healthz", "assets"}, entry)) {
+		return errors.New("入口仅允许字母、数字、下划线和短横线，不能使用系统保留路径")
+	}
+	next.Prefs = Prefs{h, a, i, f.Get("sharing") == "on", f.Get("secure") == "on", entry}
 	if s.Prefs == next.Prefs {
 		return nil
 	}
@@ -303,6 +324,10 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if post {
+		if s.sessions[key] != se {
+			fail(w, 403, "请刷新页面重新登录")
+			return
+		}
 		s.activeUntil = time.Now().Add(120 * time.Second)
 		f := r.PostForm
 		switch {
@@ -311,11 +336,17 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 			jsonOut(w, M{"saved": true})
 			return
 		case path == "/api/preferences":
+			oldEntry := s.Prefs.Entry
 			if e := s.preferences(f); e != nil {
 				fail(w, 400, e.Error())
 				return
 			}
-			s.cookie(w, key)
+			if oldEntry != s.Prefs.Entry {
+				clear(s.sessions)
+				http.SetCookie(w, &http.Cookie{Name: "sg_session", Path: entryPath(oldEntry), MaxAge: -1, HttpOnly: true})
+			} else {
+				s.cookie(w, key)
+			}
 			jsonOut(w, M{"saved": true, "prefs": s.Prefs})
 			return
 		case path == "/api/order":

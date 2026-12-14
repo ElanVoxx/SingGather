@@ -185,3 +185,7 @@ aside form small{display:block;margin-top:3px}
 .usedPorts .taken { background: #ffebec; color: #b62933; }
 input[aria-invalid="true"] { border-color: #d44c54; margin-bottom: 4px; }
 dialog small[role="alert"] { display: block; margin-bottom: 12px; }
+
+.serverTable th:last-child,.serverTable td:last-child { text-align:center; width:1%; }
+.entryEdit { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; margin:6px 0; }
+.entryEdit input { margin:0; }

@@ -23,8 +23,8 @@ import (
 )
 
 func (s *server) handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	public := http.NewServeMux()
+	public.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if s.db.Ping() != nil {
 			w.WriteHeader(503)
 			return
@@ -32,10 +32,11 @@ func (s *server) handler() http.Handler {
 		w.Header().Set("X-SingGather", release.Version)
 		w.WriteHeader(204)
 	})
-	mux.HandleFunc("GET /agent/ws", s.ws)
-	mux.HandleFunc("POST /install", s.enroll)
-	mux.HandleFunc("POST /sync", s.syncHTTP)
-	mux.HandleFunc("GET /share/{file}", s.share)
+	public.HandleFunc("GET /agent/ws", s.ws)
+	public.HandleFunc("POST /install", s.enroll)
+	public.HandleFunc("POST /sync", s.syncHTTP)
+	public.HandleFunc("GET /share/{file}", s.share)
+	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/backup/{action}", s.backupAPI)
 	mux.HandleFunc("GET /api/", s.api)
 	mux.HandleFunc("POST /api/", s.api)
@@ -46,6 +47,32 @@ func (s *server) handler() http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+		// Public agent and download routes never dispatch to the management mux.
+		path := r.URL.Path
+		if path == "/healthz" || path == "/install" || path == "/sync" || path == "/agent/ws" || strings.HasPrefix(path, "/share/") {
+			r.Body = http.MaxBytesReader(w, r.Body, 65536)
+			public.ServeHTTP(w, r)
+			return
+		}
+		s.mu.Lock()
+		entry := s.Prefs.Entry
+		s.mu.Unlock()
+		if entry != "" {
+			prefix := "/" + entry
+			if path == prefix && r.Method == "GET" {
+				dst := prefix + "/"
+				if r.URL.RawQuery != "" {
+					dst += "?" + r.URL.RawQuery
+				}
+				http.Redirect(w, r, dst, http.StatusTemporaryRedirect)
+				return
+			}
+			if !strings.HasPrefix(path, prefix+"/") || r.URL.RawPath != "" {
+				http.NotFound(w, r)
+				return
+			}
+			r.URL.Path = strings.TrimPrefix(path, prefix)
+		}
 		limit := int64(65536)
 		if strings.HasPrefix(r.URL.Path, "/api/backup/") {
 			limit += backupLimit
@@ -129,11 +156,18 @@ func run() error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if errors.Is(err, sql.ErrNoRows) && len(os.Args) == 3 && os.Args[2] == "--new-entry" {
+			state.Prefs.Entry = token(16)
+		}
 		state.Password = newPassword
 		return state.save(db)
 	}
 	if err != nil {
 		return err
+	}
+	if cmd == "entry" {
+		fmt.Println(entryPath(state.Prefs.Entry))
+		return nil
 	}
 	if cmd == "verify-local" {
 		if state.Nodes.get("local") == nil {

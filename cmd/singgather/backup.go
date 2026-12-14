@@ -27,7 +27,11 @@ type portable struct {
 	Rules   map[string]Rule `json:"rules"`
 }
 
-func (s *server) snapshot() portable { return portable{time.Now().UTC(), s.Nodes, s.Prefs, s.Rules} }
+func (s *server) snapshot() portable {
+	prefs := s.Prefs
+	prefs.Entry = ""
+	return portable{time.Now().UTC(), s.Nodes, prefs, s.Rules}
+}
 func (p portable) summary() M {
 	servers, public := 0, 0
 	for _, n := range p.Nodes {
@@ -216,6 +220,7 @@ func (s *server) backupAPI(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "当前数据已变更，请重新预览并备份")
 			return
 		}
+		p.Prefs.Entry = s.Prefs.Entry
 		next := State{Nodes: p.Nodes, Rules: p.Rules, Prefs: p.Prefs, Password: s.Password}
 		if e := next.persist(s.db, true); e != nil {
 			fail(w, 500, "恢复失败，原数据未更改")

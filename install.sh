@@ -95,7 +95,7 @@ dir=$base_dir/$service
 image=singgather:local
 if [[ ${1:-} != --enroll ]]; then
   if [[ $role == 1 ]]; then
-    echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码'
+    echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码   5 查看安全入口'
   else
     echo '1 安装 Agent   2 更新 Agent   3 卸载 Agent'
   fi
@@ -695,7 +695,7 @@ password(){
     read -rsp '重复密码: ' check; echo
     [[ $pass == "$check" ]] || { echo '密码不一致';return 1; }
   fi
-  printf '%s\n' "$pass" | docker run --rm -i --network none -v "$dir:/app/data" "$image" password
+  printf '%s\n' "$pass" | docker run --rm -i --network none -v "$dir:/app/data" "$image" password "$@"
 }
 launch(){
   read_port "$dir" || return 1
@@ -793,7 +793,7 @@ case $op in
     read -rp '本机面板端口 [8090]: ' port;port=${port:-8090}
     [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || exit 1
     prepare_core
-    password
+    password --new-entry
     printf 'PORT=%s\n' "$port" > "$dir/settings"
     dir=$final_dir
     mv -T -- "$stage" "$dir"
@@ -802,7 +802,9 @@ case $op in
     launch "$name"
     trap - EXIT
     [[ -z $generated ]] || printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"
-    echo "面板: http://127.0.0.1:$port";;
+    echo "面板监听：127.0.0.1:$port"
+    echo '请将下面的安全入口路径添加到面板域名后，并保存新地址：'
+    docker exec "$name" sg-server entry;;
   2)
     validate_panel;require_sqlite;build;keep_core;switch_panel;;
   3)
@@ -819,6 +821,9 @@ case $op in
     password
     [[ -z $generated ]] || printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"
     docker start "$name" >/dev/null;trap - EXIT;;
+  5)
+    validate_panel
+    docker exec "$name" sg-server entry;;
   *) exit 1;;
 esac
 if [[ $op == 1 || $op == 2 ]];then setup_ufw panel;fi

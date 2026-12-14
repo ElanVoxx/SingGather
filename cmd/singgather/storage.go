@@ -8,11 +8,12 @@ import (
 )
 
 type Prefs struct {
-	Hours    int  `json:"hours"`
-	Attempts int  `json:"attempts"`
-	Idle     int  `json:"idle"`
-	Sharing  bool `json:"sharing"`
-	Secure   bool `json:"secure"`
+	Hours    int    `json:"hours"`
+	Attempts int    `json:"attempts"`
+	Idle     int    `json:"idle"`
+	Sharing  bool   `json:"sharing"`
+	Secure   bool   `json:"secure"`
+	Entry    string `json:"entry"`
 }
 type Rule struct {
 	Name     string   `json:"name"`
@@ -29,7 +30,7 @@ type State struct {
 }
 
 func blank() State {
-	return State{Nodes: Nodes{}, Prefs: Prefs{8, 5, 30, true, true}, Rules: map[string]Rule{}}
+	return State{Nodes: Nodes{}, Prefs: Prefs{8, 5, 30, true, true, ""}, Rules: map[string]Rule{}}
 }
 func openDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path)

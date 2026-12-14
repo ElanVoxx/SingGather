@@ -86,7 +86,7 @@ async function submit() {
       data.set("current", summary.value.current);
       data.set("confirm", confirm.value);
     }
-    const r = await fetch("/api/backup/" + action, {
+    const r = await fetch("./api/backup/" + action, {
       method: "POST",
       headers: { "X-CSRF-Token": props.csrf },
       body: data,
@@ -102,7 +102,7 @@ async function submit() {
     } else {
       if (!(await r.json()).saved) throw Error("请核对恢复结果");
       alert("恢复成功，请使用当前管理员密码重新登录。");
-      location.replace("/");
+      location.replace("./");
     }
     dialog.value?.close();
   } catch (e: any) {
