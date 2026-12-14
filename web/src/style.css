@@ -175,3 +175,7 @@ aside form small{display:block;margin-top:3px}
 .settingsSave .saved{color:#087e60}.settingsSave .notSaved{color:#ba302e}
 
 .logTable td:last-child{white-space:normal;text-align:left;min-width:240px;overflow-wrap:anywhere}
+
+.routePlan { padding: 10px 12px; background: #f1f6ff; border-radius: 5px; margin-bottom: 14px; }
+.routePlan div { display: grid; grid-template-columns: 64px minmax(0,1fr); gap: 6px; align-items: baseline; line-height: 1.7; overflow-wrap: anywhere; }
+.routePlan div:last-child { color: #2256ac; font-weight: 600; }

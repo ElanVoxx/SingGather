@@ -73,13 +73,13 @@ jobs:
           docker run --rm -i --network container:sg-test python:3.13-alpine python - < ci/server_smoke.py
           docker restart -t 35 sg-test
           docker run --rm -i --network container:sg-test -e SG_RESTARTED=1 python:3.13-alpine python - < ci/server_smoke.py
-      - name: Verify native Agent enrollment and WSS wakeup
+      - name: Verify native Agent enrollment, WSS wakeup and clean reinstall
         run: |
           set -o pipefail
           docker run --rm --network none -e SG_DISPOSABLE_TEST=yes --entrypoint sh -v "$PWD/dist:/tests:ro" sg-release -ec '
             mkdir -p /run/sg-agent /opt/singgather/native/bin
             ln -s /usr/local/bin/sing-box /opt/singgather/native/bin/sing-box
-            exec /tests/server.test -test.run "^TestNativeEnrollment$" -test.v -test.timeout=55s
+            exec /tests/server.test -test.run "^TestNativeEnrollment$" -test.v -test.timeout=85s
           ' 2>&1 | tee /tmp/native.log || { echo "::error::$(tail -n 6 /tmp/native.log | tr '\n' ' ')"; exit 1; }
       - name: Exercise menu install, update, rollback and removal on runner
         run: |

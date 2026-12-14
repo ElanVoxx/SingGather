@@ -80,13 +80,22 @@ const visible = computed(() =>
       .includes(query.value.toLowerCase()),
   ),
 );
-const exits = computed(() =>
-  nodes.value
-    .filter(
-      (n) => n.role === "exit" && !n.direct_url && n.agent !== form.value.agent,
-    )
-    .sort((a, b) => Number(!a.agent) - Number(!b.agent)),
-);
+// Mirror server tab order and the row order within each tab; URL exits always come last.
+const exitGroups = computed(() => {
+  const byServer = new Map<string, Dict[]>();
+  for (const n of nodes.value) {
+    if (n.role !== "exit" || n.direct_url || n.agent === form.value.agent)
+      continue;
+    const host = n.agent || "url";
+    if (!byServer.has(host)) byServer.set(host, []);
+    byServer.get(host)!.push(n);
+  }
+  return [...servers.value, { id: "url", name: "URL 节点" }]
+    .filter((a) => byServer.has(a.id))
+    .map((a) => ({ id: a.id, name: a.name, items: byServer.get(a.id)! }));
+});
+const routeEntry = computed(() => find(form.value.id));
+const routeExit = computed(() => find(form.value.target));
 const logs = computed(() =>
   panel.value.events.filter(
     (e: Dict) =>
@@ -390,6 +399,14 @@ function save() {
     Number(f.family) !== (f.ip.includes(":") ? 6 : 4)
   ) {
     error.value = "请核对节点 IP 与监听地址族";
+    return;
+  }
+  if (
+    mode.value === "route" &&
+    f.mode === "clone" &&
+    Number(f.clone_port) === routeEntry.value?.port
+  ) {
+    error.value = "新入口端口不能与原直连端口相同";
     return;
   }
   if (mode.value === "line" && f.id) {
@@ -1053,6 +1070,11 @@ function sortRows(ids: string[]) {
             maxlength="60"
             :required="mode !== 'url'"
         /></label>
+        <p class="notice" v-if="mode === 'agent' && form.id">
+          重装后在新系统执行命令，将同步「{{ form.name }}」的
+          {{ count(form.id) }} 个原有节点。新命令兑换后旧凭证失效。若公网 IP
+          变化，请核对分享地址和中转设置。
+        </p>
         <label v-if="mode === 'agent'"
           >面板地址<input type="url" required v-model="form.panel"
         /></label>
@@ -1183,7 +1205,32 @@ function sortRows(ids: string[]) {
           }}</small>
         </template>
         <template v-if="mode === 'route'"
-          ><template v-if="form.mode === 'clone'"
+          ><div class="routePlan" aria-live="polite">
+            <div v-if="form.mode === 'clone'">
+              <small>保留直连</small
+              ><span
+                >{{ routeEntry?.name }} :{{ routeEntry?.port }} → 本机直出</span
+              >
+            </div>
+            <div>
+              <small>{{
+                form.mode === "clone" ? "新增中转" : "当前选择"
+              }}</small
+              ><span
+                >{{ find(form.agent)?.name }} :{{
+                  form.mode === "clone"
+                    ? form.clone_port || "新端口"
+                    : routeEntry?.port
+                }}
+                →
+                {{
+                  routeExit?.name ||
+                  (form.mode === "clone" ? "待选落地" : "本机直出")
+                }}</span
+              >
+            </div>
+          </div>
+          <template v-if="form.mode === 'clone'"
             ><label
               >新入口监听端口<input
                 type="number"
@@ -1214,11 +1261,22 @@ function sortRows(ids: string[]) {
               <option value="">
                 {{ form.mode === "clone" ? "请选择落地节点" : "本机直出" }}
               </option>
-              <option v-for="x in exits" :value="x.id">
-                {{ x.name }} · {{ find(x.agent)?.name || "URL" }}
-              </option>
+              <optgroup v-for="g in exitGroups" :key="g.id" :label="g.name">
+                <option v-for="x in g.items" :key="x.id" :value="x.id">
+                  {{ x.name }} ·
+                  {{ x.kind === "socks" ? "SOCKS5" : "SS2022" }} · {{ x.port
+                  }}{{ x.note ? " · " + x.note : "" }}
+                </option>
+              </optgroup>
             </select></label
-          ><template v-if="form.target"
+          >
+          <p class="notice" v-if="!exitGroups.length">
+            暂无可用落地。请在其他服务器创建落地节点，或导入非直连 URL。
+          </p>
+          <small v-else-if="routeExit?.dual && !routeExit.bound"
+            >绑定后，该落地将暂停直连，解除全部绑定后恢复。</small
+          >
+          <template v-if="form.target"
             ><div class="fields">
               <label>落地地址<input required v-model="form.exit_host" /></label
               ><label
@@ -1268,8 +1326,20 @@ function sortRows(ids: string[]) {
             >{{ origin }}/share/{{ form.slug }}.srs</small
           ></template
         >
-        <button :disabled="busy">
-          {{ mode === "rule" ? "编译并保存" : "保存" }}
+        <button
+          :disabled="
+            busy || (mode === 'route' && form.mode === 'clone' && !form.target)
+          "
+        >
+          {{
+            mode === "rule"
+              ? "编译并保存"
+              : mode === "route" && form.mode === "clone"
+                ? "创建中转并保留直连"
+                : mode === "agent" && form.id
+                  ? "生成接入命令"
+                  : "保存"
+          }}
         </button>
       </form>
     </dialog>

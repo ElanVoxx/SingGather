@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/pem"
 	"io"
@@ -45,14 +46,24 @@ func TestNativeEnrollment(t *testing.T) {
 	if err = os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("/tests/sg-agent-linux-amd64")
-	cmd.Dir = work
-	cmd.Env = append(os.Environ(), "PANEL="+ts.URL, "TOKEN="+string(secret), "SSL_CERT_FILE="+ca)
-	cmd.Stderr = os.Stderr
-	if err = cmd.Start(); err != nil {
-		t.Fatal(err)
+	start := func(folder string, token []byte) func() {
+		t.Helper()
+		cmd := exec.Command("/tests/sg-agent-linux-amd64")
+		cmd.Dir = folder
+		cmd.Env = append(os.Environ(), "PANEL="+ts.URL, "TOKEN="+string(token), "SSL_CERT_FILE="+ca)
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if cmd.ProcessState == nil {
+				cmd.Process.Signal(syscall.SIGTERM)
+				cmd.Wait()
+			}
+		}
 	}
-	defer func() { cmd.Process.Signal(syscall.SIGTERM); cmd.Wait() }()
+	stop := start(work, secret)
+	defer stop()
 	wait := func(state string, limit time.Duration) {
 		t.Helper()
 		end := time.Now().Add(limit)
@@ -79,15 +90,58 @@ func TestNativeEnrollment(t *testing.T) {
 	}
 	change("op", "line", "agent", id, "name", "nat-test", "role", "exit", "kind", "shadowsocks", "ip", "192.0.2.33", "port", "24123")
 	wait("running", 8*time.Second)
+	change("op", "line", "agent", id, "name", "direct-test", "role", "relay", "kind", "vless", "ip", "192.0.2.33", "port", "24124", "sni", "example.org")
+	wait("running", 8*time.Second)
 	raw, err := os.ReadFile(filepath.Join(work, "live.json"))
 	var cfg struct {
 		Inbounds []M `json:"inbounds"`
 	}
-	if err != nil || json.Unmarshal(raw, &cfg) != nil || len(cfg.Inbounds) != 1 || cfg.Inbounds[0]["listen"] != "0.0.0.0" {
+	if err != nil || json.Unmarshal(raw, &cfg) != nil || len(cfg.Inbounds) != 2 || cfg.Inbounds[0]["listen"] != "0.0.0.0" {
 		t.Fatal("listener not applied")
 	}
 	change("op", "control", "id", id, "cmd", "pause")
 	wait("paused", 8*time.Second)
 	change("op", "control", "id", id, "cmd", "resume")
 	wait("running", 8*time.Second)
+
+	// Emulate a VPS reinstall: no local files or credentials survive on the new host.
+	stop()
+	s.mu.Lock()
+	issued, e := s.mutate(values("op", "reissue", "id", id, "panel", ts.URL))
+	oldValid := s.agent(hash(string(secret))) != nil
+	s.mu.Unlock()
+	ticket := regexp.MustCompile(`code=([a-zA-Z0-9_-]{43})`).FindStringSubmatch(str(issued, "command"))
+	if e != nil || !oldValid || len(ticket) != 2 || ticket[1] == match[1] {
+		t.Fatal("reissue failed or revoked too early")
+	}
+	exchange := func(status int) []byte {
+		t.Helper()
+		r, e := ts.Client().PostForm(ts.URL+"/install", values("code", ticket[1]))
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer r.Body.Close()
+		b, e := io.ReadAll(r.Body)
+		if e != nil || r.StatusCode != status {
+			t.Fatalf("exchange status %d", r.StatusCode)
+		}
+		return b
+	}
+	replacement := exchange(200)
+	exchange(403)
+	if len(replacement) != 43 || bytes.Equal(secret, replacement) {
+		t.Fatal("replacement token")
+	}
+	if b, delay := s.heartbeat(hash(string(secret)), values()); b != nil || delay != 0 {
+		t.Fatal("old agent still authorized")
+	}
+	fresh := t.TempDir()
+	stopFresh := start(fresh, replacement)
+	defer stopFresh()
+	wait("running", 12*time.Second)
+	restored, e := os.ReadFile(filepath.Join(fresh, "live.json"))
+	if e != nil || !bytes.Equal(raw, restored) {
+		t.Fatal("reinstalled Agent did not recover identical configuration")
+	}
+	t.Log("PASS fresh Agent synchronized original server; old token and reused ticket rejected")
 }
