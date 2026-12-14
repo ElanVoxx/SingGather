@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from "vue";
+import OverviewView from "./OverviewView.vue";
+import LogsView from "./LogsView.vue";
+import RulesView from "./RulesView.vue";
 import BackupPanel from "./BackupPanel.vue";
 import LatencyBlocks from "./LatencyBlocks.vue";
 import DomainInput from "./DomainInput.vue";
@@ -91,36 +94,21 @@ const logs = computed(() =>
       (!level.value || e.level === level.value),
   ),
 );
-const stats = computed(() => [
-  ["服务器", servers.value.length, "servers"],
-  [
-    "在线服务器",
-    servers.value.filter((a) => panel.value.states[a.id] !== "离线").length,
-    "servers",
-  ],
-  [
-    "直连 / 中转",
-    nodes.value.filter((n) => n.role === "relay" || n.direct_url).length,
-    "nodes",
-  ],
-  [
-    "落地节点",
-    nodes.value.filter((n) => n.role === "exit" && !n.direct_url).length,
-    "nodes",
-  ],
-]);
-function pct(a: number, b: number) {
-  return b ? Math.round((a * 100) / b) : 0;
-}
-const meters = computed(() => [
-  ["CPU", hw.value.cpu || 0],
-  ["内存", pct(hw.value.memory, hw.value.ram)],
-  ["数据盘", pct(hw.value.used, hw.value.disk)],
-  ["交换空间", pct(hw.value.swap_used, hw.value.swap)],
-]);
 const ip = (host: string, fam: number) =>
   panel.value.addresses[host]?.["ipv" + fam] || "";
-const core = (id: string) => panel.value.cores[id] || {};
+const offline = (id: string) =>
+  !panel.value.states[id] || panel.value.states[id] === "离线";
+const core = (id: string) => (offline(id) ? {} : panel.value.cores[id] || {});
+function coreLabel(id: string) {
+  if (offline(id)) return panel.value.seen[id] == null ? "未接入" : "未知";
+  const labels: Record<string, string> = {
+    running: "运行中",
+    paused: "已暂停",
+    starting: "启动中",
+    failed: "启动失败",
+  };
+  return labels[core(id).state] || "未知";
+}
 const count = (host: string) =>
   nodes.value.filter((n) => (n.agent || "url") === host).length;
 const samples = (n: Dict): number[][] =>
@@ -137,25 +125,6 @@ function delay(n: Dict) {
           ? "连接失败"
           : a[1] + " ms";
 }
-// Rate samples are [rx, tx, unixSeconds]. Leave downtime as a gap, not a line.
-const historyPaths = computed(() => {
-  const points: number[][] = hw.value.history || [];
-  const max = Math.max(1, ...points.map(([rx, tx]) => Math.max(rx, tx)));
-  const end = points.at(-1)?.[2];
-  const span = end == null ? 1 : Math.max(1, end - points[0][2]);
-  return [0, 1].map((col) =>
-    points
-      .map((point, i) => {
-        const x =
-          end == null
-            ? (100 * i) / Math.max(1, points.length - 1)
-            : 100 - ((end - point[2]) * 100) / span;
-        const cmd = !i || point[2] - points[i - 1][2] > 7 ? "M" : "L";
-        return `${cmd}${x} ${95 - (90 * point[col]) / max}`;
-      })
-      .join(" "),
-  );
-});
 function decodePage() {
   settingsResult.value = undefined;
   const u = new URL(location.href);
@@ -195,7 +164,10 @@ async function api(path: string, data?: Dict) {
   } catch {
     throw Error("请求失败，请检查面板连接");
   }
-  if (r.status === 401) {
+  if (
+    r.status === 401 ||
+    (r.status === 403 && path !== "session" && d.error === "请刷新页面重新登录")
+  ) {
     resetCopy();
     modal.value?.close();
     session.value = await api("session");
@@ -215,13 +187,31 @@ async function refresh(full = false) {
   if (!session.value.admin || document.hidden) return;
   if (!full && !panel.value.prefs.hours) full = true;
   const seq = ++sequence;
+  const changedPrefs =
+    JSON.stringify(prefs.value) !== JSON.stringify(panel.value.prefs);
   try {
-    const d = await api(
-      full ? "panel" : page.value === "logs" ? "logs" : "status",
+    let d = await api(
+      full
+        ? "panel"
+        : page.value === "logs"
+          ? "logs"
+          : ["rules", "settings"].includes(page.value)
+            ? "revision"
+            : "status",
     );
+    if (!full && d.revision !== panel.value.revision) {
+      if (seq !== sequence || busy.value || modal.value?.open) return;
+      d = await api("panel");
+      full = true;
+    }
     if (seq !== sequence) return;
     Object.assign(panel.value, d);
-    if (full) prefs.value = { ...d.prefs };
+    if (full) {
+      if (!changedPrefs || page.value !== "settings")
+        prefs.value = { ...d.prefs };
+      if (page.value === "nodes" && tab.value !== "url" && !find(tab.value))
+        tab.value = "url";
+    }
     if (page.value === "overview") hw.value = await api("hardware");
   } catch (e: any) {
     error.value = e.message;
@@ -250,12 +240,7 @@ onMounted(async () => {
   session.value = await api("session");
   await refresh(true);
   timer = window.setInterval(() => {
-    if (
-      !busy.value &&
-      !modal.value?.open &&
-      !["settings", "rules"].includes(page.value)
-    )
-      refresh();
+    if (!busy.value && !document.querySelector("dialog[open]")) refresh();
   }, 5000);
   window.addEventListener("popstate", back);
 });
@@ -407,6 +392,25 @@ function save() {
     error.value = "请核对节点 IP 与监听地址族";
     return;
   }
+  if (mode.value === "line" && f.id) {
+    const old = find(f.id);
+    if (!old) {
+      error.value = "节点已删除，请刷新";
+      return;
+    }
+    const keys =
+      f.kind === "vless"
+        ? f.private_key || f.short_id || f.user_uuid
+        : f.ss_key;
+    if (
+      (old.kind !== f.kind ||
+        (f.kind === "shadowsocks" && old.method !== f.method) ||
+        f.rotate ||
+        keys) &&
+      !confirm("修改协议、加密方式或认证信息可能使原链接失效，是否继续？")
+    )
+      return;
+  }
   send(f, mode.value === "rule" ? "rulesets" : "change");
 }
 function remove(n: Dict) {
@@ -463,6 +467,7 @@ function defaultName(id: string) {
 function switchServer() {
   const f = form.value;
   if (!f.manualName || !f.name) f.name = defaultName(f.agent);
+  f.manualIps = {};
   f.ip = ip(f.agent, f.family);
 }
 function line(n?: Dict, serverId = tab.value) {
@@ -475,12 +480,24 @@ function line(n?: Dict, serverId = tab.value) {
     role: n?.dual ? "dual" : n?.role || "relay",
     kind: n?.kind || "vless",
     ip: n?.ip || ip(a, 4),
+    manualIps: n ? { [n.ip.includes(":") ? 6 : 4]: n.ip } : {},
     family: n?.ip?.includes(":") ? 6 : 4,
     port: n?.port || 443,
     method: n?.method || methods[1],
     sni: n?.sni ?? "",
     note: n?.note || "",
   });
+}
+function fillAddress(force = false) {
+  const f = form.value;
+  if (force) delete f.manualIps[f.family];
+  f.ip = f.manualIps[f.family] ?? ip(f.agent, f.family);
+}
+function rememberAddress(event: Event) {
+  const f = form.value;
+  const v = (event.target as HTMLInputElement).value.trim();
+  if (v) f.manualIps[f.family] = v;
+  else delete f.manualIps[f.family];
 }
 function protocol() {
   const f = form.value;
@@ -490,7 +507,7 @@ function protocol() {
     f.role === "dual" || (f.role === "relay" && f.kind === "shadowsocks")
       ? 6
       : 4;
-  f.ip = ip(f.agent, f.family);
+  fillAddress();
   f.method = f.role === "relay" ? methods[1] : methods[0];
 }
 function imported(n?: Dict) {
@@ -525,7 +542,7 @@ function fillExit(original?: Dict) {
   f.source = d?.agent
     ? original?.source || ip(f.agent, d.server.includes(":") ? 6 : 4)
     : "";
-  if (f.mode === "clone" && d)
+  if (f.mode === "clone" && d && !f.customCloneName)
     f.clone_name = (find(f.id)?.name + " → " + d.name).slice(0, 60);
 }
 function rule(item?: Dict) {
@@ -603,7 +620,7 @@ function sortRows(ids: string[]) {
         >{{ label }}</a
       >
       <form @submit.prevent="logout">
-        <button>退出登录</button><small>v1.0.6</small>
+        <button>退出登录</button><small>v{{ session.version }}</small>
       </form>
     </aside>
     <main>
@@ -634,97 +651,14 @@ function sortRows(ids: string[]) {
       </header>
       <p v-if="error && !modal?.open" class="error">{{ error }}</p>
       <div v-if="notice" id="sortNotice">{{ notice }}</div>
-      <template v-if="page === 'overview'"
-        ><div class="stats">
-          <a
-            v-for="v in stats"
-            :key="v[0]"
-            class="card"
-            href="#"
-            @click.prevent="go(String(v[2]))"
-            ><small>{{ v[0] }}</small
-            ><b>{{ v[1] }}</b></a
-          >
-        </div>
-        <section>
-          <div class="panelHead row">
-            <h2>本机资源</h2>
-            <small>已运行 {{ Math.floor((hw.uptime || 0) / 3600) }} 小时</small>
-          </div>
-          <div class="meters">
-            <div class="meter" v-for="v in meters" :key="v[0]">
-              <small>{{ v[0] }}</small
-              ><b>{{ v[1] }}%</b>
-              <div class="bar">
-                <i :style="{ width: v[1] + '%', background: '#285ce7' }"></i>
-              </div>
-            </div>
-          </div>
-        </section>
-        <div class="dashgrid">
-          <section class="pad">
-            <h2>网络速率</h2>
-            <p class="netinfo">
-              <span
-                >↓ 接收
-                {{
-                  hw.rx == null ? "—" : (hw.rx / 1024).toFixed(1) + " KB/s"
-                }}</span
-              ><span
-                >↑ 发送
-                {{
-                  hw.tx == null ? "—" : (hw.tx / 1024).toFixed(1) + " KB/s"
-                }}</span
-              >
-            </p>
-            <div v-if="(hw.history?.length || 0) < 2" class="sampling">
-              正在采集网络速率，稍后自动显示曲线…
-            </div>
-            <svg
-              v-else
-              viewBox="0 0 100 100"
-              width="100%"
-              height="145"
-              preserveAspectRatio="none"
-            >
-              <path
-                v-for="y in [5, 35, 65, 95]"
-                :key="y"
-                :d="`M0 ${y}H100`"
-                stroke="#e2e8f0"
-                vector-effect="non-scaling-stroke"
-              />
-              <path
-                v-for="i in [0, 1]"
-                :key="i"
-                :d="historyPaths[i]"
-                :stroke="i ? '#13a17b' : '#245cf0'"
-                fill="none"
-                stroke-width="2"
-                vector-effect="non-scaling-stroke"
-              />
-            </svg>
-          </section>
-          <section class="pad">
-            <h2>主机信息</h2>
-            <dl>
-              <div
-                v-for="(v, k) in {
-                  处理器: hw.model,
-                  架构: hw.arch,
-                  逻辑核心: hw.cores,
-                  系统内核: hw.system,
-                  负载: hw.load?.join(' / '),
-                }"
-                :key="k"
-              >
-                <dt>{{ k }}</dt>
-                <dd>{{ v }}</dd>
-              </div>
-            </dl>
-          </section>
-        </div></template
-      >
+      <OverviewView
+        v-if="page === 'overview'"
+        :panel="panel"
+        :hw="hw"
+        :nodes="nodes"
+        :servers="servers"
+        :go="go"
+      />
       <template v-if="['servers', 'nodes'].includes(page)">
         <nav class="tabs" v-if="page === 'nodes'" v-sort="sortTabs">
           <button
@@ -790,16 +724,31 @@ function sortRows(ids: string[]) {
                   </td>
                   <template v-if="page === 'servers'"
                     ><td>
-                      <button class="badge" @click="go('logs', '', n.id)">
+                      <button
+                        class="badge"
+                        :class="{
+                          gray: offline(n.id),
+                          failed: panel.states[n.id] === '应用失败',
+                        }"
+                        @click="go('logs', '', n.id)"
+                      >
                         {{ panel.states[n.id] }}
                       </button>
                     </td>
                     <td class="coreOps">
-                      <span class="badge">{{ core(n.id).state || "未知" }}</span
+                      <span
+                        class="badge"
+                        :class="{
+                          gray: offline(n.id),
+                          warn: core(n.id).state === 'paused',
+                          failed: core(n.id).state === 'failed',
+                        }"
+                        >{{ coreLabel(n.id) }}</span
                       >{{ core(n.id).version }}
                       <div>
                         <button @click="check(n)">检测更新</button
                         ><button
+                          :disabled="offline(n.id)"
                           @click="
                             control(
                               n,
@@ -812,7 +761,12 @@ function sortRows(ids: string[]) {
                           {{
                             core(n.id).state === "paused" ? "启动" : "暂停"
                           }}</button
-                        ><button @click="control(n, 'restart')">重启</button>
+                        ><button
+                          :disabled="offline(n.id)"
+                          @click="control(n, 'restart')"
+                        >
+                          重启
+                        </button>
                       </div>
                       <button
                         @click="
@@ -826,7 +780,13 @@ function sortRows(ids: string[]) {
                         出口解析 · {{ strategy[n.strategy || "ipv4_only"] }}
                       </button>
                     </td>
-                    <td>{{ panel.seen[n.id] ?? "—" }} 秒前</td>
+                    <td>
+                      {{
+                        panel.seen[n.id] == null
+                          ? "—"
+                          : panel.seen[n.id] + " 秒前"
+                      }}
+                    </td>
                     <td>
                       <button class="link" @click="go('nodes', n.id)">
                         {{ count(n.id) }}
@@ -945,77 +905,23 @@ function sortRows(ids: string[]) {
           <div class="empty" v-if="!visible.length">暂无记录</div>
         </section></template
       >
-      <template v-if="page === 'logs'"
-        ><section class="pad">
-          <div class="row">
-            <h2>面板日志</h2>
-            <small>{{ panel.events.length }} / {{ panel.eventLimit }} 条</small>
-          </div>
-          <small
-            >所有服务器合计仅在内存保留最近
-            {{ panel.eventLimit }}
-            条，超出后自动移除最早的记录，不按天清理。面板重启或恢复备份后清空。</small
-          >
-          <div class="logTools">
-            <select v-model="logHost">
-              <option value="">全部服务器</option>
-              <option v-for="n in servers" :value="n.id">
-                {{ n.name }}
-              </option></select
-            ><select v-model="level">
-              <option value="">全部级别</option>
-              <option value="error">错误</option>
-              <option value="info">信息</option></select
-            ><button
-              v-if="logHost"
-              @click="send({ id: logHost }, 'retry/' + logHost)"
-            >
-              重新下发</button
-            ><button v-if="logHost" @click="inspect(logHost)">查看配置</button>
-          </div>
-          <table>
-            <tbody>
-              <tr v-for="e in logs">
-                <td>{{ new Date(e.at * 1000).toLocaleString() }}</td>
-                <td>{{ e.name }}</td>
-                <td>{{ e.level }}</td>
-                <td>{{ e.message }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </section></template
-      >
-      <section class="pad" v-if="page === 'rules'">
-        <h2>域名、IP 与 CIDR</h2>
-        <div class="scroll">
-          <table>
-            <tbody>
-              <tr v-for="r in panel.rules" :key="r.name">
-                <td>{{ r.name }}</td>
-                <td>{{ r.domains.length }} 条</td>
-                <td>{{ r.public && prefs.sharing ? "公开" : "私有" }}</td>
-                <td>
-                  <template v-if="r.public && prefs.sharing"
-                    ><a
-                      class="link"
-                      download
-                      :href="'/share/' + r.name + '.srs'"
-                      >下载</a
-                    ><button
-                      class="link"
-                      @click="copy(origin + '/share/' + r.name + '.srs')"
-                    >
-                      复制链接
-                    </button></template
-                  ><button class="link" @click="rule(r)">编辑</button
-                  ><button class="danger" @click="eraseRule(r)">删除</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="empty" v-if="!panel.rules.length">还没有规则集</p>
-      </section>
+      <LogsView
+        v-if="page === 'logs'"
+        v-model:host="logHost"
+        v-model:level="level"
+        :panel="panel"
+        :servers="servers"
+        :logs="logs"
+        :inspect="inspect"
+        @retry="send({ id: logHost }, 'retry/' + logHost)"
+      />
+      <RulesView
+        v-if="page === 'rules'"
+        :panel="panel"
+        :copy="copy"
+        :rule="rule"
+        :eraseRule="eraseRule"
+      />
       <section v-if="page === 'settings'" class="pad preferences">
         <form
           @submit.prevent="saveSettings"
@@ -1205,10 +1111,7 @@ function sortRows(ids: string[]) {
           <select v-if="form.kind === 'shadowsocks'" v-model="form.method">
             <option v-for="m in methods">{{ m }}</option></select
           ><label
-            >监听地址族<select
-              v-model="form.family"
-              @change="form.ip = ip(form.agent, form.family)"
-            >
+            >监听地址族<select v-model="form.family" @change="fillAddress()">
               <option
                 :value="4"
                 :disabled="form.role === 'relay' && form.kind === 'shadowsocks'"
@@ -1222,12 +1125,15 @@ function sortRows(ids: string[]) {
             节点 IP<button
               type="button"
               class="link"
-              @click="form.ip = ip(form.agent, form.family)"
+              @click="fillAddress(true)"
             >
               重新获取
             </button>
           </div>
-          <input required v-model="form.ip" /><label
+          <input
+            required
+            v-model.trim="form.ip"
+            @input="rememberAddress" /><label
             >端口<input
               type="number"
               min="1"
@@ -1289,7 +1195,8 @@ function sortRows(ids: string[]) {
               >新节点名称<input
                 required
                 maxlength="60"
-                v-model="form.clone_name" /></label
+                v-model="form.clone_name"
+                @input="form.customCloneName = true" /></label
             ><label
               >新节点分享 IP<input required v-model="form.clone_ip" /></label
             ><label class="check"

@@ -38,11 +38,6 @@ svg { vertical-align: middle; }
 #navMessage { color: #bb3942; }
 #routeBox select { margin-top: 12px; }
 .grip:hover { color: #285bdf; }
-.moving { opacity: .5; }
-.dropBefore { box-shadow: inset 0 3px #376aec; }
-.dropAfter { box-shadow: inset 0 -3px #376aec; }
-.tabs .dropBefore { box-shadow: inset 3px 0 #376aec; }
-.tabs .dropAfter { box-shadow: inset -3px 0 #376aec; }
 #sortNotice { position: fixed; bottom: 24px; left: 50%; background: #172944; color: white; padding: 10px 18px; border-radius: 10px; z-index: 10; pointer-events: none; }
 .identity, .tabs button, .identity strong { display: flex; align-items: center; }
 .identity { gap: 6px; text-align: left; }
@@ -61,7 +56,6 @@ button:disabled { opacity: .52; cursor: not-allowed; }
 body { margin: 0; background: var(--bg); color: var(--main); font: 14px/1.55 system-ui, 'Microsoft Yahei', sans-serif; }
 aside { position: fixed; inset: 0 auto 0 0; display: flex; flex-direction: column; padding: 20px 12px; width: 206px; background: #fff; color: #606979; border-right: 1px solid var(--line); gap: 4px; }
 .brand { display: flex; align-items: center; letter-spacing: -.6px; font-weight: 700; color: #101318; font-size: 16px; gap: 9px; margin: 0 7px 26px; }
-.logo { display:block; flex:none;}
 aside a { position: relative; padding: 9px 12px; font-size: 14px; font-weight: 500; border-radius: 5px; }
 aside a:hover, aside a.active { background: #eeeff2; color: #111; }
 aside a.active:before { content: ''; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; background: #111; border-radius: 2px; }
@@ -91,9 +85,8 @@ section { overflow: hidden; margin: 16px 0; }
 .tabs button { background: transparent; white-space: nowrap; gap: 4px; height: 43px; border-radius: 0; padding: 8px 6px; border-bottom: 2px solid transparent; color: #6a7380; }
 .tabs button.active { border-color: #111; color: #111; background: transparent; box-shadow: none; }
 .tabs em { font: 12px system-ui; opacity: .8; margin: 0 0 0 3px; background: #ebeef3; color: #687182; padding: 1px 5px; border-radius: 4px; }
-.coreOps>div, .coreOps form { display: flex; align-items: center; gap: 6px; }
+.coreOps>div { display: flex; align-items: center; gap: 6px; }
 .coreOps>div { margin-top: 5px; }
-.coreOps form { flex-wrap: nowrap; white-space: nowrap; }
 .coreOps button { padding: 3px 7px; font-size: 12px; border: 1px solid #dfe3ea; color: #303740; background: white; border-radius: 4px; }
 .coreOps small { display: block; font: 12px monospace; }
 .coreOps .badge { margin-right: 6px; }
@@ -118,14 +111,11 @@ section { overflow: hidden; margin: 16px 0; }
 .netinfo { display: flex; gap: 20px; padding: 18px 20px 8px; font-size: 13px; }
 .netinfo span:first-child { color: #285ce7; }
 .netinfo span:last-child { color: #15996c; }
-.plot { padding: 0 20px 16px; }
-.plot svg { display: block; margin: 3px 0; }
 .dashgrid dl { margin: 0 18px 8px; }
 .dashgrid dl div { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid #f0f1f4; padding: 15px 0; font-size: 13px; }
 .dashgrid dt { color: #747d8c; white-space: nowrap; }
 .dashgrid dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .dashgrid dl div:last-child { border: 0; }
-.coreOps form button { min-width: 45px; }
 
 @media (max-width: 950px) {
   aside .brand { width: 100%; margin: 0 0 6px; }
@@ -147,21 +137,15 @@ section { overflow: hidden; margin: 16px 0; }
 }
 
 [hidden] { display: none !important; }
-.syncOps { display:flex;align-items:center;gap:10px;font-size:12px;color:#265bc3;margin-top:5px }
-.syncOps button { padding:0;font-size:12px }
-[data-state]:hover { text-decoration:underline }
-.badge.failed,.logError td:nth-child(n+3) { color:#ba302e;background:#fff1ef }
-.logTable td:last-child { white-space:normal;text-align:left;min-width:250px;overflow-wrap:anywhere }
-.logTools,.configTabs { display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0 }
+.badge.failed { color:#ba302e;background:#fff1ef }
+.logTools { display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0 }
 .logTools select { width:auto;max-width:240px;margin:0;padding:7px 12px }
 #configBox { width:min(820px,95vw);max-height:92dvh;overflow:auto }
 #configJSON { font:13px/1.6 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:52dvh;overflow:auto;background:#f5f7fa;padding:15px;border:1px solid var(--line);border-radius:5px }
 #configJSON:empty { display:none }
 
-.coreOps .strategyBtn { color:#265bc3; border:0; padding:4px 0 0; background:transparent; }
-.coreOps [data-legacy] { color:#a3650b; font:12px system-ui; }
-.preferences{max-width:760px}.preferences h2{margin:18px 0 12px}.preferences p{margin-top:20px}.preferences small,#ruleURL{display:block;overflow-wrap:anywhere;line-height:1.6}
-#rulePreview{display:flex;gap:6px;flex-wrap:wrap;max-height:108px;overflow:auto;margin-bottom:14px}#rulePreview button{font-size:12px;overflow-wrap:anywhere;padding:4px 8px}#ruleBox{width:min(530px,95vw)}
+.preferences{max-width:760px}.preferences h2{margin:18px 0 12px}.preferences p{margin-top:20px}.preferences small{display:block;overflow-wrap:anywhere;line-height:1.6}
+#rulePreview{display:flex;gap:6px;flex-wrap:wrap;max-height:108px;overflow:auto;margin-bottom:14px}#rulePreview button{font-size:12px;overflow-wrap:anywhere;padding:4px 8px}
 aside form,aside form button{text-align:center}
 aside form small{display:block;margin-top:3px}
 .link:disabled{color:#9099a7;opacity:.72}
@@ -189,3 +173,5 @@ aside form small{display:block;margin-top:3px}
 .settingsSave{display:flex;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap}
 .settingsSave span{font-size:13px;word-break:break-word;flex:1;min-width:140px}
 .settingsSave .saved{color:#087e60}.settingsSave .notSaved{color:#ba302e}
+
+.logTable td:last-child{white-space:normal;text-align:left;min-width:240px;overflow-wrap:anywhere}

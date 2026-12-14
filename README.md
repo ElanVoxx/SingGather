@@ -1,4 +1,4 @@
-# <img src="docs/brand/icon-192.png" width="40" alt=""> SingGather · 星聚
+# <img src="web/public/icon-192.png" width="40" alt=""> SingGather · 星聚
 
 面向 Linux VPS 的轻量 sing-box 管理面板。Go 服务端内嵌 Vue 3，使用 SQLite，单容器运行。在同一处管理本机和远程服务器，配置直连、中转和落地节点，发布自定义 SRS 规则集。
 
@@ -12,7 +12,7 @@
 
 ```bash
 apt-get update && apt-get install -y curl ca-certificates
-curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.6/install.sh -o /root/sg.sh && bash /root/sg.sh
+curl -fsSL https://github.com/ElanVoxx/SingGather/releases/latest/download/install.sh -o /root/sg.sh && bash /root/sg.sh
 ```
 
 选择 **1 面板 → 1 完整安装**。端口和密码都可以直接回车，默认端口为 `8090`，随机生成的密码只显示一次。

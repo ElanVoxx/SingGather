@@ -127,7 +127,7 @@ func (s *server) editRule(ctx context.Context, f url.Values) error {
 		r.Public = f.Get("public") == "on"
 		s.Rules[key] = r
 	}
-	if err = s.State.save(s.db); err != nil {
+	if err = writeRule(s.db, key, r, f.Get("delete") == "1"); err != nil {
 		if exists {
 			s.Rules[key] = current
 		} else {
@@ -135,6 +135,7 @@ func (s *server) editRule(ctx context.Context, f url.Values) error {
 		}
 		return errors.New("保存失败")
 	}
+	s.revision++
 	return nil
 }
 func (s *server) share(w http.ResponseWriter, r *http.Request) {

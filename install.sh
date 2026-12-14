@@ -8,6 +8,15 @@ if [[ -d /opt/singboxgather ]];then
 fi
 [[ ! -L $base_dir ]] || { echo '安装目录不能是符号链接';exit 1; }
 generated=
+started_id= swapping=0 installed_here=0 stage=
+# Release assets are standalone. A source checkout reads the same VERSION file.
+release_version='@VERSION@'
+if [[ $release_version == @* ]];then
+  version_file=$(dirname -- "$0")/VERSION
+  if [[ -f $version_file ]];then release_version=$(cat "$version_file")
+  else release_version=$(curl -fsSL https://raw.githubusercontent.com/ElanVoxx/SingGather/main/VERSION);fi
+fi
+[[ $release_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '无效的发布版本';exit 1; }
 # Use the official stable image as a binary source, not a second daemon.
 core_args=()
 prepare_core(){
@@ -71,10 +80,10 @@ elif [[ ${1:-} == --enroll ]]; then
   ticket=${3:-}
   [[ $panel =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ && $ticket =~ ^code=[A-Za-z0-9_-]{43}$ ]] || { echo '安装参数无效，请在面板重新生成命令'; exit 1; }
   [[ ! -f $base_dir/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
-  SG_IMAGE=ghcr.io/elanvoxx/singgather:v1.0.6
+  SG_IMAGE=ghcr.io/elanvoxx/singgather:v${release_version}
 else
   if [[ ${1:-} != --stdin ]];then exec </dev/tty;fi
-  echo 'SingGather · 星聚 | 1 面板   2 Agent'
+  echo "SingGather · 星聚 v$release_version | 1 面板   2 Agent"
   read -rp '选择服务 [1，0 退出]: ' role
   role=${role:-1}
   [[ $role != 0 ]] || exit 0
@@ -85,7 +94,6 @@ esac
 name=sg-$service
 dir=$base_dir/$service
 image=singgather:local
-src=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ ${1:-} != --enroll && ${1:-} != --backup && ${1:-} != --restore ]]; then
   if [[ $role == 1 ]]; then
     echo '1 完整安装   2 更新面板及内置 Agent   3 完整卸载   4 重置管理密码'
@@ -96,7 +104,7 @@ if [[ ${1:-} != --enroll && ${1:-} != --backup && ${1:-} != --restore ]]; then
   op=${op:-1}
   if [[ $op == 0 ]]; then exec bash "$0"; fi
 fi
-SG_IMAGE=${SG_IMAGE:-ghcr.io/elanvoxx/singgather:v1.0.6}
+SG_IMAGE=${SG_IMAGE:-ghcr.io/elanvoxx/singgather:v${release_version}}
 build(){
   if ! command -v docker >/dev/null; then
     echo '正在安装 Docker；若 dpkg 正忙，将等待最多 300 秒。'
@@ -111,10 +119,10 @@ build(){
     docker tag "${SG_IMAGE#local:}" "$image"
   else
     if ! docker pull "$SG_IMAGE"; then
-      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v1.0.6  ]] || return 1
+      [[ $SG_IMAGE == ghcr.io/elanvoxx/singgather:v${release_version}  ]] || return 1
       local arch tmpdir
       case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) return 1;; esac
-      local archive=singgather-linux-$arch.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.6
+      local archive=singgather-linux-$arch.tar.gz source=https://github.com/ElanVoxx/SingGather/releases/download/v${release_version}
       tmpdir=$(mktemp -d)
       echo '镜像仓库不可用，改用相同版本的 GitHub Release 离线镜像。'
       (cd "$tmpdir" && curl -fLsS --retry 3 "$source/SHA256SUMS" -o SHA256SUMS &&
@@ -130,7 +138,7 @@ build(){
 }
 
 pkg='' unit='' bin='' backup='' was_active=0
-migrate_host(){
+preflight_host(){
   local existing confirm path
   existing=''
   if command -v docker >/dev/null; then
@@ -165,6 +173,8 @@ migrate_host(){
   for path in /etc/sing-box /var/lib/sing-box /etc/systemd/system/sing-box.service.d "$unit" "$bin"; do
     if [[ -n $path && -e $path ]]; then cp -a --parents -- "$path" "$backup/"; fi
   done
+}
+stop_previous_core(){
   if [[ -n $unit ]] && systemctl is-active --quiet sing-box.service; then
     systemctl stop sing-box.service
     was_active=1
@@ -463,6 +473,7 @@ native_agent(){
   [[ ! -e $unitfile && ! -e $home && ! -e /var/lib/sg-agent ]] || { echo '已有原生安装或残留目录，请检查后重试';return 1; }
   [[ ! -f $base_dir/agent/settings ]] || { echo '已有其他 Agent，未修改';return 1; }
   [[ -n ${ticket:-} ]] || { echo '首次安装请使用面板生成的接入命令。';return 1; }
+  preflight_host
   fetch_native_core 1.14.9
   fetch_native_agent
   if ! id sg-agent >/dev/null 2>&1; then
@@ -475,7 +486,6 @@ native_agent(){
   if [[ $mode == 1 ]]; then
     token=$(curl -fsS --max-time 20 --data "$ticket" "$panel/install") || { echo '无法兑换凭证，请检查域名或重新生成';return 1; }
     [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]] || return 1
-    migrate_host
   fi
   if [[ ! -d $base_dir ]]; then install -d -m755 $base_dir; fi
   install -d -m755 "$home" "$home/bin"
@@ -518,6 +528,7 @@ WantedBy=multi-user.target
 UNIT
   chmod 644 "$unitfile"
   systemctl daemon-reload
+  stop_previous_core
   if enable_native && systemctl start "$service" && wait_native; then
     if [[ $mode == 1 ]]; then finish_migration;fi
     echo '原生 Agent 已上线，已确认开机自启。查看日志：journalctl -u sg-agent -n 50';return
@@ -539,7 +550,7 @@ wait_native(){
   return 1
 }
 fetch_native_agent(){
-  local base=https://github.com/ElanVoxx/SingGather/releases/download/v1.0.6 file=sg-agent-linux-$arch
+  local base=https://github.com/ElanVoxx/SingGather/releases/download/v${release_version} file=sg-agent-linux-$arch
   curl -fsSL --retry 3 "$base/$file" -o "$stage/sg-agent"
   curl -fsSL --retry 3 "$base/SHA256SUMS" -o "$stage/checksums"
   local sum
@@ -600,7 +611,11 @@ require_sqlite(){
 }
 password(){
   local pass check
-  read -rsp '新管理密码 (至少 12 位，回车随机生成): ' pass; echo
+  while true;do
+    read -rsp '新管理密码 (至少 12 位，回车随机生成): ' pass; echo
+    if [[ -z $pass || ${#pass} -ge 12 ]];then break;fi
+    echo '密码过短，请重新输入。'
+  done
   if [[ -z $pass ]]; then
     pass=$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n');generated=$pass
   else
@@ -611,9 +626,10 @@ password(){
 }
 launch(){
   read_port "$dir" || return 1
-  docker run -d --name "$1" --restart always --label sg.managed=panel --network host \
+  started_id=$(docker run -d --name "$1" --restart always --label sg.managed=panel --network host \
+    --log-driver json-file --log-opt max-size=5m --log-opt max-file=3 \
     --security-opt no-new-privileges --cap-drop ALL --cap-add NET_BIND_SERVICE \
-    -e "PORT=$port" -v "$dir:/app/data" "${core_args[@]}" "$image" || return 1
+    -e "PORT=$port" -v "$dir:/app/data" "${core_args[@]}" "$image") || return 1
   for ((i=0;i<30;i++)); do
     if docker exec "$1" sg-server health >/dev/null 2>&1;then return 0; fi
     sleep 1
@@ -621,6 +637,40 @@ launch(){
   docker logs --tail 15 "$1" >&2 || true
   return 1
 }
+# Delete only explicitly marked automatic generations after the new panel is healthy.
+prune_auto(){
+  local parent=$1 prefix=$2 keep=$3 marker candidate i=0
+  local -a generations=()
+  for marker in "$parent"/"$prefix"-????????/.sg-auto;do
+    [[ -f $marker && ! -L $marker ]] || continue
+    candidate=${marker%/*}
+    [[ ! -L $candidate && ${candidate##*/} =~ ^${prefix}-[[:alnum:]]{8}$ ]] || continue
+    [[ $(cat "$marker") == "singgather:$prefix:${candidate##*/}" ]] || continue
+    generations+=("$(stat -c %y "$marker") $candidate")
+  done
+  if (( ${#generations[@]} <= keep ));then return;fi
+  while read -r candidate;do
+    ((++i <= keep)) && continue
+    candidate=${candidate##* }
+    [[ $candidate == "$parent/$prefix-"???????? && ! -L $candidate ]] || continue
+    rm -rf --one-file-system -- "$candidate"
+  done < <(printf '%s\n' "${generations[@]}" | LC_ALL=C sort -r)
+}
+mark_auto(){ printf 'singgather:%s:%s\n' "$1" "${2##*/}" > "$2/.sg-auto"; }
+clean_stage(){
+  if [[ ${stage:-} == "$base_dir/stage-"???????? && -d $stage && ! -L $stage ]];then
+    rm -rf --one-file-system -- "$stage"
+  fi
+}
+initial_cleanup(){
+  local rc=$?
+  trap - EXIT
+  if [[ ${started_id:-} ]];then docker rm -f "$started_id" >/dev/null 2>&1 || true; fi
+  if [[ ${installed_here:-0} == 1 && -d $dir && ! -L $dir ]];then mv -- "$dir" "$stage";fi
+  clean_stage
+  exit "$rc"
+}
+
 snapshot(){
   install -d -m700 "$backup_root" || return 1
   snapshot_dir=$(mktemp -d "$backup_root/snapshot-XXXXXXXX") || return 1
@@ -637,7 +687,7 @@ rollback(){
   trap - EXIT
   if [[ ${swapping:-0} == 1 ]]; then
     echo '切换中止，恢复原面板…' >&2
-    if [[ ${candidate_started:-0} == 1 ]];then docker rm -f "$candidate" >/dev/null 2>&1 || true; fi
+    if [[ -n ${started_id:-} ]];then docker rm -f "$started_id" >/dev/null || exit 1;fi
     if [[ -d $previous ]];then
       if [[ -d $dir ]];then mv -- "$dir" "$stage" || exit 1;fi
       mv -- "$previous" "$dir" || exit 1
@@ -645,33 +695,50 @@ rollback(){
     if docker inspect "$old_name" >/dev/null 2>&1;then docker rename "$old_name" "$name" || exit 1;fi
     docker start "$name" >/dev/null || exit 1
   fi
+  clean_stage
   exit "$rc"
 }
 switch_panel(){
   local action=$1 input=${2:-} bin
   candidate=$name-next;old_name=$name-old
   if docker inspect "$candidate" >/dev/null 2>&1 || docker inspect "$old_name" >/dev/null 2>&1;then echo '已有未完成的切换，请先检查容器';return 1;fi
+  trap rollback EXIT
   stage=$(mktemp -d "$base_dir/stage-XXXXXXXX");previous="$base_dir/previous-${stage: -8}"
   [[ ! -e $previous ]] || return 1
   require_sqlite
   bin=${core_args[1]%%:*};[[ $bin == "$dir"/sing-box-* && -f $bin ]] || { echo '非标准核心挂载，未切换';return 1; }
   install -m755 "$bin" "$stage/${bin##*/}"
-  trap rollback EXIT
   swapping=1
   docker stop -t 35 "$name" >/dev/null
   snapshot
-  if [[ $action == update ]];then input=$snapshot_dir;fi
+  if [[ $action == update ]];then
+    input=$snapshot_dir
+    if [[ -f $dir/local/live.json ]];then
+      install -d -m700 "$stage/local"
+      for file in live.json state.json paused;do
+        if [[ -f $dir/local/$file && ! -L $dir/local/$file ]];then install -m600 "$dir/local/$file" "$stage/local/$file";fi
+      done
+    fi
+  fi
   cp "$input/singgather.sqlite" "$input/settings" "$stage/"
   read_port "$stage"
   docker run --rm --network none -v "$stage:/app/data" "${core_args[@]}" "$image" verify
+  if [[ -f $stage/local/live.json ]];then
+    docker run --rm --network none -v "$stage:/app/data" "${core_args[@]}" "$image" verify-local
+  fi
   docker rename "$name" "$old_name"
   mv -- "$dir" "$previous"
   mv -- "$stage" "$dir"
-  candidate_started=1
   launch "$candidate"
   docker rename "$candidate" "$name"
   swapping=0;trap - EXIT
   docker rm "$old_name" >/dev/null
+  if [[ $action == update ]];then
+    mark_auto snapshot "$snapshot_dir"
+    mark_auto previous "$previous"
+    prune_auto "$backup_root" snapshot 3
+    prune_auto "$base_dir" previous 1
+  fi
   echo "面板切换成功，原目录保留在 $previous"
 }
 case $op in
@@ -680,14 +747,23 @@ case $op in
     build
     if docker inspect "$name" >/dev/null 2>&1; then echo '同名容器已存在';exit 1;fi
     [[ -d $base_dir ]] || install -d -m755 "$base_dir"
-    install -d -m700 "$dir"
+    final_dir=$dir
+    if [[ -d $final_dir ]];then rmdir -- "$final_dir" || { echo '目录非空，请先检查已有数据';exit 1; };fi
+    stage=$(mktemp -d "$base_dir/stage-XXXXXXXX")
+    trap initial_cleanup EXIT
+    dir=$stage
     read -rp '本机面板端口 [8090]: ' port;port=${port:-8090}
     [[ $port =~ ^[1-9][0-9]{0,4}$ && $port -le 65535 ]] || exit 1
     prepare_core
     password
     printf 'PORT=%s\n' "$port" > "$dir/settings"
-    [[ -z $generated ]] || printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"
+    dir=$final_dir
+    mv -T -- "$stage" "$dir"
+    installed_here=1
+    core_args[1]=${core_args[1]/"$stage"/"$dir"}
     launch "$name"
+    trap - EXIT
+    [[ -z $generated ]] || printf '随机管理密码（仅显示一次，请保存）：%s\n' "$generated"
     echo "面板: http://127.0.0.1:$port";;
   2)
     validate_panel;require_sqlite;build;keep_core;switch_panel update;;

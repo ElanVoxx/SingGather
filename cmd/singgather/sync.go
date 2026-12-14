@@ -35,6 +35,9 @@ type report struct {
 
 const eventLimit = 300
 
+func (r *report) online() bool {
+	return r != nil && !r.At.IsZero() && time.Since(r.At) <= time.Duration(max(45, 2*r.Interval+10))*time.Second
+}
 func (s *server) log(id, name, message, level string) {
 	if len(s.events) < eventLimit {
 		s.events = append(s.events, nil)
@@ -57,15 +60,15 @@ func (s *server) enroll(w http.ResponseWriter, r *http.Request) {
 			secret := randomKey()
 			n := next.Nodes.get(id)
 			n.Hash = hash(secret)
-			if next.save(s.db) != nil {
+			if s.commitNodes(next) != nil {
 				w.WriteHeader(503)
 				return
 			}
-			s.State = next
 			delete(s.tickets, id)
 			delete(s.reports, id)
+			s.latencyDirty = true
 			s.log(id, n.Name, "Agent 已接入", "info")
-			changes.notify()
+			s.hub.notify(id)
 			fmt.Fprint(w, secret)
 			return
 		}
@@ -168,7 +171,9 @@ func (s *server) heartbeat(key string, f url.Values) ([]byte, int) {
 	rep.Status, rep.Reason = state, reason
 	if match && f.Get("error") == "" {
 		if rep.State == "running" {
-			rep.sample(d, f)
+			if rep.sample(d, f) {
+				s.latencyDirty = true
+			}
 		}
 		if f.Get("adaptive") == "1" {
 			rep.Interval = s.Prefs.Idle
@@ -196,22 +201,24 @@ func (r *report) track(d Desired) {
 	}
 	r.Endpoints = ends
 }
-func (r *report) sample(d Desired, f url.Values) {
+func (r *report) sample(d Desired, f url.Values) bool {
 	k := f.Get("probe_target")
 	if k == "" {
-		return
+		return false
 	}
 	r.track(d)
 	ms, e := strconv.ParseInt(f.Get("probe_ms"), 10, 32)
 	if r.Endpoints[k] == "" || e != nil || ms < -1 || ms > 10000 {
-		return
+		return false
 	}
 	now := time.Now().Unix()
 	points := r.Latency[k]
 	if len(points) == 0 || now-points[len(points)-1][0] >= 240 {
 		points = append(points, [2]int64{now, ms})
 		r.Latency[k] = recent(points, now)
+		return true
 	}
+	return false
 }
 func (s *server) syncHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.ParseForm() != nil {
@@ -237,7 +244,8 @@ func (s *server) ws(w http.ResponseWriter, r *http.Request) {
 	secret := r.Header.Get("Authorization")
 	key := hash(secret)
 	s.mu.Lock()
-	valid := len(secret) == 43 && s.agent(key) != nil
+	a := s.agent(key)
+	valid := len(secret) == 43 && a != nil
 	s.mu.Unlock()
 	if !valid || r.Header.Get("Origin") != "" {
 		w.WriteHeader(403)
@@ -249,7 +257,7 @@ func (s *server) ws(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.Close()
-	defer changes.set(c, false)
+	defer s.hub.set(c, "")
 	c.SetReadLimit(16384)
 	for {
 		c.SetReadDeadline(time.Now().Add(65 * time.Second))
@@ -261,7 +269,9 @@ func (s *server) ws(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return
 		}
-		changes.set(c, f.Get("push") == "1")
+		if f.Get("push") == "1" {
+			s.hub.set(c, a.ID)
+		}
 		b, delay := s.heartbeat(key, f)
 		if b == nil {
 			if delay == 0 {

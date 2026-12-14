@@ -103,7 +103,7 @@ func (n *Node) key() string {
 	if n.Via == nil {
 		return n.Target
 	}
-	return n.Target + "-" + hash(fmt.Sprintf("%s:%v", n.Via["server"], n.Via["server_port"]))[:16]
+	return n.Target + "-" + hash(fmt.Sprintf("%s:%d", str(n.Via, "server"), number(n.Via, "server_port")))[:16]
 }
 func (n *Node) exitKey() string {
 	raw := decode(str(n.In, "password"))
@@ -231,7 +231,12 @@ func (ns Nodes) config(a *Node, wildcard, resolver bool) (Desired, error) {
 			o := maps.Clone(d.Out)
 			o["tag"] = key
 			if n.Via != nil {
-				o["server"], o["server_port"] = n.Via["server"], n.Via["server_port"]
+				if host := str(n.Via, "server"); host != "" {
+					o["server"] = host
+				}
+				if port := number(n.Via, "server_port"); port > 0 {
+					o["server_port"] = port
+				}
 			}
 			if d.Agent != "" && o["type"] == "shadowsocks" {
 				o["password"] = d.exitKey()
@@ -392,20 +397,24 @@ func (n *Node) build(f url.Values, old *Node) error {
 	n.In, n.Out = i, o
 	return nil
 }
-func (ns Nodes) valid() error {
-	ids := map[string]bool{}
+func (ns Nodes) valid() error { return ns.validate(true) }
+func (ns Nodes) validate(compile bool) error {
+	ids := map[string]*Node{}
 	ports := map[string]bool{}
 	for _, n := range ns {
-		if n == nil || n.ID == "" || ids[n.ID] || n.Name == "" || utf8.RuneCountInString(n.Name) > 60 || utf8.RuneCountInString(n.Note) > 200 {
+		if n == nil || n.ID == "" || ids[n.ID] != nil || n.Name == "" || utf8.RuneCountInString(n.Name) > 60 || utf8.RuneCountInString(n.Note) > 200 {
 			return errors.New("节点记录无效")
 		}
 		if n.DirectURL && (n.Role != "exit" || n.Agent != "" || n.Dual || n.Out == nil || (n.Out["type"] != "socks" && n.Out["type"] != ss)) {
 			return errors.New("无效的直连 URL 节点")
 		}
-		ids[n.ID] = true
+		ids[n.ID] = n
 	}
 	for _, n := range ns {
 		if n.Role == "agent" {
+			if !compile {
+				continue
+			}
 			if _, err := ns.config(n, true, true); err != nil {
 				return err
 			}
@@ -420,7 +429,7 @@ func (ns Nodes) valid() error {
 			}
 			continue
 		}
-		if a := ns.get(n.Agent); a == nil || a.Role != "agent" || n.In == nil {
+		if a := ids[n.Agent]; a == nil || a.Role != "agent" || n.In == nil {
 			return errors.New("服务器不存在")
 		}
 		key := fmt.Sprint(n.Agent, ":", n.In["listen_port"])

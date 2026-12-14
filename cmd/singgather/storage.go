@@ -38,6 +38,7 @@ func openDB(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;
+ CREATE TABLE IF NOT EXISTS latency_cache (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS chart_cache (id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL, prefs TEXT NOT NULL, password TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, position INTEGER NOT NULL, body TEXT NOT NULL);
@@ -62,13 +63,17 @@ func (s State) persist(db *sql.DB, resetCharts bool) error {
 	}
 	defer tx.Rollback()
 	if resetCharts {
-		if _, e = tx.Exec("DELETE FROM chart_cache"); e != nil {
+		if _, e = tx.Exec("DELETE FROM chart_cache; DELETE FROM latency_cache"); e != nil {
 			return e
 		}
 	}
 	p, _ := json.Marshal(s.Prefs)
 	if _, e = tx.Exec(`INSERT INTO settings VALUES(1,2,?,?) ON CONFLICT(id) DO UPDATE SET prefs=excluded.prefs,password=excluded.password`, string(p), s.Password); e != nil {
 		return e
+	}
+	nodeIDs := make(map[string]bool, len(s.Nodes))
+	for _, n := range s.Nodes {
+		nodeIDs[n.ID] = true
 	}
 	for _, table := range []struct {
 		name, key string
@@ -85,7 +90,7 @@ func (s State) persist(db *sql.DB, resetCharts bool) error {
 				return err
 			}
 			_, has := s.Rules[k]
-			if (table.name == "nodes" && s.Nodes.get(k) == nil) || (table.name == "rules" && !has) {
+			if (table.name == "nodes" && !nodeIDs[k]) || (table.name == "rules" && !has) {
 				removed = append(removed, k)
 			}
 		}

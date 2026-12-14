@@ -222,16 +222,19 @@ func (s *server) backupAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.State = next
+		s.savedNodes = next.Nodes
+		s.revision++
 		clear(s.sessions)
 		clear(s.tickets)
 		clear(s.cache)
 		clear(s.reports)
+		s.latencyDirty = true
 		s.events = []M{}
 		select {
 		case s.wake <- struct{}{}:
 		default:
 		}
-		changes.notify()
+		s.hub.notify("")
 		jsonOut(w, M{"saved": true})
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	release "github.com/ElanVoxx/SingGather"
 	"github.com/ElanVoxx/SingGather/internal/engine"
 	"github.com/ElanVoxx/SingGather/web"
 	"log"
@@ -28,7 +29,7 @@ func (s *server) handler() http.Handler {
 			w.WriteHeader(503)
 			return
 		}
-		w.Header().Set("X-SingGather", "1.0.6")
+		w.Header().Set("X-SingGather", release.Version)
 		w.WriteHeader(204)
 	})
 	mux.HandleFunc("GET /agent/ws", s.ws)
@@ -88,7 +89,7 @@ func run() error {
 			return e
 		}
 		defer r.Body.Close()
-		if r.StatusCode != 204 || r.Header.Get("X-SingGather") != "1.0.6" {
+		if r.StatusCode != 204 || r.Header.Get("X-SingGather") != release.Version {
 			return errors.New("面板未就绪")
 		}
 		return nil
@@ -105,10 +106,15 @@ func run() error {
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]
 	}
-	if cmd != "password" {
-		if _, e := os.Stat(path); e != nil {
-			return errors.New("请先安装面板并设置管理密码")
+	var newPassword string
+	if cmd == "password" {
+		sc := bufio.NewScanner(os.Stdin)
+		if !sc.Scan() || len([]rune(sc.Text())) < 12 {
+			return errors.New("密码至少 12 位")
 		}
+		newPassword = password(sc.Text(), token(16))
+	} else if _, e := os.Stat(path); e != nil {
+		return errors.New("请先安装面板并设置管理密码")
 	}
 	db, err := openDB(path)
 	if err != nil {
@@ -123,15 +129,17 @@ func run() error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		sc := bufio.NewScanner(os.Stdin)
-		if !sc.Scan() || len(sc.Text()) < 12 {
-			return errors.New("密码至少 12 位")
-		}
-		state.Password = password(sc.Text(), token(16))
+		state.Password = newPassword
 		return state.save(db)
 	}
 	if err != nil {
 		return err
+	}
+	if cmd == "verify-local" {
+		if state.Nodes.get("local") == nil {
+			return errors.New("未启用本机核心")
+		}
+		return engine.VerifyLocal(filepath.Join(dir, "local"), "sing-box")
 	}
 	if cmd == "verify" {
 		var integrity string
@@ -190,7 +198,7 @@ func run() error {
 	}
 	srv := http.Server{Addr: "127.0.0.1:" + port, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 65 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
-	log.Printf("SingGather v1.0.6 · %s", srv.Addr)
+	log.Printf("SingGather v%s · %s", release.Version, srv.Addr)
 	if e = srv.ListenAndServe(); e != http.ErrServerClosed {
 		return e
 	}

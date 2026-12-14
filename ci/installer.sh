@@ -6,15 +6,40 @@ trap 'echo "::error::Installer regression failed near line $LINENO"' ERR
 export SG_IMAGE=local:sg-release SG_UFW=off
 menu(){ printf '%s\n' "$@" | bash install.sh --stdin; }
 check(){ for i in $(seq 1 20); do if docker exec sg-panel sg-server health;then return 0;fi; sleep 1;done;return 1; }
-menu 1 1 18742 'test-demo-only' 'test-demo-only'
+if menu 1 1 18742 wrong;then echo 'Short password accepted';exit 1;fi
+[[ ! -e /opt/singgather/panel/singgather.sqlite ]]
+menu 1 1 18742 short 'test-demo-only' 'test-demo-only'
+[[ $(docker inspect -f '{{.HostConfig.LogConfig.Type}}' sg-panel) == json-file ]]
 check
 bash install.sh --backup
 snapshot=$(basename "$(find /var/backups/singgather -name 'snapshot-*' -type d -print -quit)")
 menu 1 4 'test-second-only' 'test-second-only'
 printf '%s\n' "$snapshot" RESTORE | bash install.sh --restore
 check
-menu 1 2
-check
+# Verify the local core survives an upgrade with a persisted pause marker.
+python3 - <<'PY'
+import http.cookiejar,urllib.request,urllib.parse,json,time
+client=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(secure_protocols=('http',)))))
+def call(path,**args):
+ with client.open('http://127.0.0.1:18742/api/'+path,urllib.parse.urlencode(args).encode() if args else None,timeout=4) as res:return json.load(res)
+key=call('login',csrf=call('session')['csrf'],password='test-demo-only')['csrf']
+call('change',csrf=key,op='local')
+for i in range(80):
+ if call('status')['states']['local']=='已同步':break
+ time.sleep(.25)
+call('change',csrf=key,op='control',id='local',cmd='pause')
+for i in range(80):
+ if call('status')['cores']['local']['state']=='paused':break
+ time.sleep(.25)
+else:raise RuntimeError('pause failed')
+PY
+sha256sum /opt/singgather/panel/local/live.json >/tmp/sg-live.sha
+for i in 1 2 3 4;do menu 1 2;check;done
+sha256sum -c /tmp/sg-live.sha
+test -f /opt/singgather/panel/local/paused
+test -f "/var/backups/singgather/$snapshot/singgather.sqlite"
+test "$(find /var/backups/singgather -name .sg-auto | wc -l)" -eq 3
+test "$(find /opt/singgather -name .sg-auto | wc -l)" -eq 1
 # An invalid candidate must fail before replacing the running SQLite installation.
 # Force a failed staging check using a snapshot with invalid contents.
 invalid=$(mktemp -d /var/backups/singgather/snapshot-XXXXXXXX)

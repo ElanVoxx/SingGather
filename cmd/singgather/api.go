@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	release "github.com/ElanVoxx/SingGather"
 	"golang.org/x/crypto/scrypt"
 	"net/http"
 	"net/url"
@@ -23,6 +24,12 @@ type session struct {
 	admin bool
 }
 type server struct {
+	latencyDirty bool
+	nextExpiry   int64
+	latencyReady bool
+	savedNodes   Nodes
+	revision     uint64
+	hub          hub
 	State
 	db                     *sql.DB
 	mu, compiler, transfer sync.Mutex
@@ -38,7 +45,7 @@ type server struct {
 }
 
 func newServer(db *sql.DB, state State, port int) *server {
-	return &server{db: db, State: state, port: port, sessions: map[string]session{}, tickets: map[string]ticket{}, reports: map[string]*report{}, cache: map[string]Desired{}, wake: make(chan struct{}, 1), events: []M{}}
+	return &server{db: db, State: state, savedNodes: state.Nodes, revision: 1, port: port, sessions: map[string]session{}, tickets: map[string]ticket{}, reports: map[string]*report{}, cache: map[string]Desired{}, wake: make(chan struct{}, 1), events: []M{}}
 }
 func password(pwd, salt string) string {
 	raw, err := scrypt.Key([]byte(pwd), []byte(salt), 32768, 8, 1, 64)
@@ -121,7 +128,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, key string) {
 	s.sessions[key] = sess
 	s.cookie(w, key)
 	s.activeUntil = now.Add(2 * time.Minute)
-	jsonOut(w, M{"csrf": sess.csrf, "admin": true})
+	jsonOut(w, M{"csrf": sess.csrf, "admin": true, "version": release.Version})
 }
 func (s *server) status(full bool) M {
 	states, seen, cores, ips, latency := M{}, M{}, M{}, M{}, M{}
@@ -142,9 +149,9 @@ func (s *server) status(full bool) M {
 				if !rep.At.IsZero() {
 					age := int(time.Since(rep.At).Seconds())
 					seen[id] = age
-					cores[id] = rep.Core
 					ips[id] = rep.IPs
-					if age <= max(45, 2*rep.Interval+10) {
+					if rep.online() {
+						cores[id] = rep.Core
 						states[id] = rep.Status
 					}
 				}
@@ -161,7 +168,7 @@ func (s *server) status(full bool) M {
 		}
 		list = append(list, item)
 	}
-	out := M{"states": states, "seen": seen, "cores": cores, "addresses": ips, "latency": latency}
+	out := M{"revision": s.revision, "states": states, "seen": seen, "cores": cores, "addresses": ips, "latency": latency}
 	if full {
 		rules := []Rule{}
 		for _, r := range s.Rules {
@@ -184,33 +191,14 @@ func (s *server) mutate(f url.Values) (M, error) {
 	if e != nil {
 		return nil, e
 	}
-	if e = next.save(s.db); e != nil {
+	if e = s.commitNodes(next); e != nil {
 		return nil, e
 	}
-	s.State = next
-	s.cache = map[string]Desired{}
-	for k, r := range s.reports {
-		a := s.Nodes.get(k)
-		if a == nil {
-			delete(s.reports, k)
-			delete(s.tickets, k)
-			continue
-		}
-		r.track(s.desired(a, 3))
-		if r.Rev != s.desired(a, 3).Rev || f.Get("id") == k && (f.Get("op") == "control" || f.Get("op") == "retry") {
-			r.Status = "待下发"
-		}
-	}
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
-	changes.notify()
 	out := M{"saved": true}
 	if id != "" {
 		code := randomKey()
 		s.tickets[id] = ticket{hash(code), time.Now().Add(10 * time.Minute)}
-		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v1.0.6/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, next.Nodes.get(id).Panel, code)
+		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v%s/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, release.Version, next.Nodes.get(id).Panel, code)
 	}
 	return out, nil
 }
@@ -223,17 +211,25 @@ func (s *server) preferences(f url.Values) error {
 	}
 	next := s.State
 	next.Prefs = Prefs{h, a, i, f.Get("sharing") == "on", f.Get("secure") == "on"}
-	if e := next.save(s.db); e != nil {
-		return e
+	if s.Prefs == next.Prefs {
+		return nil
 	}
-	s.State = next
+	b, err := json.Marshal(next.Prefs)
+	if err != nil {
+		return err
+	}
+	if _, err = s.db.Exec(`UPDATE settings SET prefs=? WHERE id=1`, string(b)); err != nil {
+		return err
+	}
+	s.Prefs = next.Prefs
+	s.revision++
 	return nil
 }
 func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	key, se := s.session(w, r, path == "/api/session")
 	if path == "/api/session" && r.Method == "GET" {
-		jsonOut(w, M{"admin": se.admin, "csrf": se.csrf})
+		jsonOut(w, M{"admin": se.admin, "csrf": se.csrf, "version": release.Version})
 		return
 	}
 	post := r.Method == "POST"
@@ -247,6 +243,13 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if !se.admin {
 		fail(w, 401, "请重新登录")
+		return
+	}
+	if path == "/api/revision" && !post {
+		s.mu.Lock()
+		rev := s.revision
+		s.mu.Unlock()
+		jsonOut(w, M{"revision": rev})
 		return
 	}
 	if post && strings.HasPrefix(path, "/api/config/") {
@@ -334,7 +337,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/panel" || path == "/api/status":
 		jsonOut(w, s.status(path == "/api/panel"))
 	case path == "/api/logs":
-		jsonOut(w, M{"events": s.events, "eventLimit": eventLimit})
+		jsonOut(w, M{"revision": s.revision, "events": s.events, "eventLimit": eventLimit})
 	case strings.HasPrefix(path, "/api/config/"):
 		id := strings.TrimPrefix(path, "/api/config/")
 		a := s.Nodes.get(id)
@@ -346,6 +349,10 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		if rep := s.reports[id]; rep != nil {
 			out["reason"] = rep.Reason
 			out["state"] = rep.Status
+			if !rep.online() {
+				out["state"] = "离线"
+				out["reason"] = "服务器离线，仅显示上次确认的配置"
+			}
 			if rep.Rev != "" && rep.Rev == str(rep.Confirmed, "rev") {
 				out["current"] = rep.Confirmed
 			}

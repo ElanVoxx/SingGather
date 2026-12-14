@@ -18,7 +18,7 @@
 
 ## SSH 应急操作
 
-当网页无法打开时，用 `bash /root/sg.sh --backup` 创建本机 SQLite 快照，用 `bash /root/sg.sh --restore` 按提示恢复 `snapshot-XXXXXXXX`。仅适用于已有安装，和网页 `.sgbackup` 不通用。应急快照含密码摘要、节点密钥和端口设置，未加密，请限制访问。程序更新仍会自动生成快照，切换失败时尝试回退。
+当网页无法打开时，用 `bash /root/sg.sh --backup` 创建本机 SQLite 快照，用 `bash /root/sg.sh --restore` 按提示恢复 `snapshot-XXXXXXXX`。仅适用于已有安装，和网页 `.sgbackup` 不通用。应急快照含密码摘要、节点密钥和端口设置，未加密，请限制访问。面板更新时自动生成快照，切换失败时尝试回退。更新成功后保留最近 3 份带标记的自动升级快照和 1 个带标记的旧目录。手动备份、恢复前的快照和未标记的历史目录不会自动删除。
 
 UFW 联动由宿主机执行，未启用 UFW 或检测到其他受支持的防火墙管理器时跳过。自定义环境可在执行脚本时指定 `SG_UFW=off`。通过 `journalctl -u sg-ufw.service -n 20` 检查规则同步。
 
@@ -28,4 +28,4 @@ UFW 联动由宿主机执行，未启用 UFW 或检测到其他受支持的防�
 
 远程 VPS 通过 `sg-agent.service` 托管 sing-box，无需再启用独立的 `sing-box.service`。安装及更新会核验开机自启。可在目标机执行 `systemctl is-enabled sg-agent.service` 和 `systemctl is-active sg-agent.service`，通常分别显示 `enabled` 与 `active`。核心是否运行以面板或 `journalctl -u sg-agent -n 30` 为准。已有有效配置时，面板暂时不可达也可恢复；手动暂停的核心重启后仍暂停。
 
-面板日志仅在内存中保留所有服务器合计最近 300 条事件，满后逐条淘汰，不按天数或文件大小截断。面板重启或恢复备份后清空。Docker 和 systemd 的运行日志由宿主机另行管理。
+面板日志仅在内存中保留所有服务器合计最近 300 条事件，满后逐条淘汰，不按天数或文件大小截断。面板重启或恢复备份后清空。新装或更新后，面板 Docker 日志按每个文件 5 MiB、最多 3 个文件轮换。远程 Agent 的 systemd 日志由宿主机另行管理。

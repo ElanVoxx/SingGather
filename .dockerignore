@@ -1,5 +1,7 @@
 *
 !go.mod
+!VERSION
+!version.go
 !go.sum
 !cmd/
 !cmd/singgather/

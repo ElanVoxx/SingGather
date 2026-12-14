@@ -8,7 +8,7 @@ COPY web/ ./
 RUN pnpm build
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
 WORKDIR /src
-COPY go.mod go.sum ./
+COPY go.mod go.sum VERSION version.go ./
 RUN go mod download
 COPY cmd/singgather ./cmd/singgather
 COPY internal/engine ./internal/engine

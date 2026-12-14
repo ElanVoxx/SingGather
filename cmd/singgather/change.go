@@ -165,6 +165,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 			if err != nil {
 				return "", err
 			}
+			ns.normalizeVia(n, o)
 			n.Out = o
 			if name == "" {
 				name = label
@@ -205,7 +206,13 @@ func (s *State) change(f url.Values, port int) (string, error) {
 					}
 				}
 				if host != str(d.Out, "server") || p != number(d.Out, "server_port") {
-					via = M{"server": host, "server_port": p}
+					via = M{}
+					if host != str(d.Out, "server") {
+						via["server"] = host
+					}
+					if p != number(d.Out, "server_port") {
+						via["server_port"] = p
+					}
 				}
 			}
 			if d.Agent != "" {
@@ -270,6 +277,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 			return "", errors.New("端口已用于管理面板")
 		}
 		if old != nil && role == "exit" {
+			ns.normalizeVia(old, n.Out)
 			for _, x := range ns.bindings(n.ID) {
 				if source(x, n) == "" {
 					return "", errors.New("请先解除出口绑定再切换地址族")
@@ -280,4 +288,29 @@ func (s *State) change(f url.Values, port int) (string, error) {
 		return "", bad
 	}
 	return "", nil
+}
+
+// Prior releases stored both fields for a one-field override. Resolve them
+// against the old destination before replacing it, without mutating live maps.
+func (ns Nodes) normalizeVia(dest *Node, next M) {
+	if str(dest.Out, "server") == str(next, "server") && number(dest.Out, "server_port") == number(next, "server_port") {
+		return
+	}
+	for _, entry := range ns.bindings(dest.ID) {
+		v := entry.Via
+		if len(v) < 2 {
+			continue
+		}
+		var overrides = M{}
+		if h := str(v, "server"); h != "" && h != str(dest.Out, "server") {
+			overrides["server"] = h
+		}
+		if p := number(v, "server_port"); p > 0 && p != number(dest.Out, "server_port") {
+			overrides["server_port"] = p
+		}
+		entry.Via = nil
+		if len(overrides) > 0 {
+			entry.Via = overrides
+		}
+	}
 }

@@ -6,45 +6,54 @@ import (
 	"time"
 )
 
-// Only authenticated, opt-in peers receive a fixed wakeup. Each peer fetches
-// its own validated revision through /sync; no configuration is broadcast.
+// Coalesce by authenticated server ID; no node secrets travel in the signal.
 type hub struct {
 	mu      sync.Mutex
-	peers   map[*websocket.Conn]struct{}
-	pending bool
+	peers   map[*websocket.Conn]string
+	pending map[string]bool
 }
 
-var changes = hub{peers: make(map[*websocket.Conn]struct{})}
-
-func (h *hub) set(c *websocket.Conn, on bool) {
+func (h *hub) set(c *websocket.Conn, id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if on {
-		h.peers[c] = struct{}{}
-	} else {
+	if id == "" {
 		delete(h.peers, c)
-	}
-}
-func (h *hub) notify() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.pending {
 		return
 	}
-	h.pending = true
-	time.AfterFunc(100*time.Millisecond, func() {
-		h.mu.Lock()
-		h.pending = false
-		peers := make([]*websocket.Conn, 0, len(h.peers))
-		for c := range h.peers {
+	if h.peers == nil {
+		h.peers = map[*websocket.Conn]string{}
+	}
+	h.peers[c] = id
+}
+
+// An empty ID is reserved for a full backup restore.
+func (h *hub) notify(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.peers) == 0 {
+		return
+	}
+	if h.pending != nil {
+		h.pending[id] = true
+		return
+	}
+	h.pending = map[string]bool{id: true}
+	time.AfterFunc(100*time.Millisecond, h.flush)
+}
+func (h *hub) flush() {
+	h.mu.Lock()
+	var peers []*websocket.Conn
+	for c, id := range h.peers {
+		if h.pending[""] || h.pending[id] {
 			peers = append(peers, c)
 		}
-		h.mu.Unlock()
-		deadline := time.Now().Add(2 * time.Second)
-		for _, c := range peers {
-			if err := c.WriteControl(websocket.PingMessage, []byte("sync"), deadline); err != nil {
-				c.Close()
-			}
+	}
+	h.pending = nil
+	h.mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for _, c := range peers {
+		if err := c.WriteControl(websocket.PingMessage, []byte("sync"), deadline); err != nil {
+			c.Close()
 		}
-	})
+	}
 }

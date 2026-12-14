@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -71,4 +72,20 @@ func RunLocal(ctx context.Context, dir, binary string, wake <-chan struct{}, syn
 		}
 	}
 	return nil
+}
+
+// VerifyLocal checks the fallback before an in-place upgrade, without starting it.
+func VerifyLocal(dir, binary string) error {
+	path := filepath.Join(dir, live)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var cfg object
+	if json.Unmarshal(data, &cfg) != nil || !allowed(cfg, configShape) {
+		return errors.New("本机回退配置格式无效")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, binary, "check", "-c", path).Run()
 }

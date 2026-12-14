@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	release "github.com/ElanVoxx/SingGather"
 	"github.com/gorilla/websocket"
 	"log"
 	"net"
@@ -199,7 +200,7 @@ func (e *engine) report() url.Values {
 	} else if e.failure != "" {
 		state = "failed"
 	}
-	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}, "probe": {"1"}, "adaptive": {"1"}, "push": {"1"}, "agent_version": {"1.0.6"}}
+	f := url.Values{"core_state": {state}, "version": {e.version}, "rev": {e.rev}, "direct_resolver": {"1"}, "applied_generation": {fmt.Sprint(e.gen)}, "runtime": {"go"}, "wildcard_listen": {"1"}, "probe": {"1"}, "adaptive": {"1"}, "push": {"1"}, "agent_version": {release.Version}}
 	if state == "running" && e.failure == "" {
 		e.probes.dir = e.dir
 		e.probes.report(f, e.rev)
