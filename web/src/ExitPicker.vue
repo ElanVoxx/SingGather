@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, nextTick, watch } from "vue";
+import { computed, ref } from "vue";
 type NodeItem = Record<string, any>;
 const props = defineProps<{
   groups: { id: string; name: string; items: NodeItem[] }[];
@@ -8,10 +8,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ "update:modelValue": [id: string] }>();
 const picker = ref<HTMLDialogElement>(),
-  search = ref<HTMLInputElement>(),
   list = ref<HTMLElement>();
-const query = ref(""),
-  filter = ref("全部");
 function family(host: string) {
   return host.includes(":")
     ? "V6"
@@ -29,38 +26,14 @@ const rows = computed(() =>
       protocol: n.kind === "socks" ? "SOCKS5" : "SS2022",
       note: n.note || "",
       address: n.server,
-      searchText: [
-        n.name,
-        g.name,
-        n.note,
-        n.server,
-        n.kind === "socks" ? "SOCKS5" : "SS2022",
-      ]
-        .join(" ")
-        .toLowerCase(),
     })),
   ),
 );
 const selected = computed(() =>
   rows.value.find((x) => x.id === props.modelValue),
 );
-const matches = computed(() => {
-  const terms = query.value.trim().toLowerCase().split(/\s+/);
-  return rows.value.filter(
-    (r) =>
-      (filter.value === "全部" || r.tag === filter.value) &&
-      terms.every((t) => r.searchText.includes(t)),
-  );
-});
-watch([query, filter], () => {
-  if (list.value) list.value.scrollTop = 0;
-});
-async function open() {
-  query.value = "";
-  filter.value = "全部";
-  await nextTick();
+function open() {
   picker.value?.showModal();
-  if (matchMedia("(pointer:fine)").matches) search.value?.focus();
   if (list.value) list.value.scrollTop = 0;
   list.value
     ?.querySelector("[aria-pressed=true]")
@@ -83,10 +56,6 @@ function move(step: number) {
         : opts.length - 1
       : (i + step + opts.length) % opts.length
   ].focus();
-}
-function first(e: KeyboardEvent) {
-  if (e.isComposing) return;
-  if (query.value.trim() && matches.value.length) choose(matches.value[0].id);
 }
 </script>
 <template>
@@ -114,32 +83,11 @@ function first(e: KeyboardEvent) {
     >
       <div class="head row">
         <h2>
-          选择落地节点 <small>{{ matches.length }} / {{ rows.length }}</small>
+          选择落地节点 <small>{{ rows.length }} 个</small>
         </h2>
         <button type="button" class="link" @click="picker?.close()">
           取消
         </button>
-      </div>
-      <div class="tools">
-        <input
-          type="search"
-          ref="search"
-          v-model="query"
-          placeholder="搜索服务器、节点、地址或备注"
-          aria-label="搜索落地节点"
-          @keydown.enter.prevent="first"
-        />
-        <div>
-          <button
-            v-for="f in ['全部', 'V4', 'V6', '域名']"
-            type="button"
-            :key="f"
-            :aria-pressed="filter === f"
-            @click="filter = f"
-          >
-            {{ f }}
-          </button>
-        </div>
       </div>
       <button
         v-if="!clone"
@@ -156,7 +104,7 @@ function first(e: KeyboardEvent) {
       </div>
       <div ref="list" class="options">
         <button
-          v-for="r in matches"
+          v-for="r in rows"
           type="button"
           :key="r.id"
           class="choice"
@@ -172,7 +120,7 @@ function first(e: KeyboardEvent) {
           ><small>{{ r.protocol }}</small
           ><i :class="r.tag">{{ r.tag }}</i>
         </button>
-        <p v-if="!matches.length" class="empty">没有匹配的落地节点</p>
+        <p v-if="!rows.length" class="empty">暂无可用落地节点</p>
       </div>
     </dialog>
   </div>
@@ -182,7 +130,7 @@ function first(e: KeyboardEvent) {
   margin-bottom: 14px;
 }
 dialog {
-  width: min(670px, 96vw);
+  width: min(560px, 94vw);
   padding: 0;
   overflow: hidden;
 }
@@ -192,7 +140,7 @@ dialog[open] {
   max-height: 88dvh;
 }
 .head {
-  padding: 14px 18px 6px;
+  padding: 10px 18px;
 }
 .head h2 {
   margin: 0;
@@ -203,8 +151,7 @@ dialog[open] {
 }
 .trigger,
 .choice,
-.direct,
-.tools button {
+.direct {
   background: white;
   color: inherit;
   font: inherit;
@@ -225,31 +172,6 @@ dialog[open] {
 .trigger b {
   color: var(--sub);
 }
-.tools,
-.tools div {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.tools {
-  padding: 6px 18px 12px;
-  gap: 10px;
-}
-.tools input {
-  flex: 1 1 220px;
-  padding: 7px 10px;
-  min-width: 0;
-  margin: 0;
-  font-size: 13px;
-}
-.tools div {
-  gap: 2px;
-}
-.tools button {
-  padding: 6px 10px;
-  font-size: 13px;
-}
 .columns,
 .choice {
   display: grid;
@@ -263,7 +185,7 @@ dialog[open] {
 .choice,
 .direct {
   border-radius: 0;
-  min-height: 34px;
+  min-height: 36px;
   width: 100%;
   font-size: 13px;
   border-top: 1px solid #f0f2f6;
@@ -280,8 +202,7 @@ dialog[open] {
 .options {
   overflow-y: auto;
   overscroll-behavior: contain;
-  max-height: min(60dvh, 570px);
-  padding-bottom: 4px;
+  max-height: min(48dvh, 288px);
 }
 button span,
 button small {
@@ -311,11 +232,8 @@ button:focus-visible {
   .columns span:nth-child(3) {
     display: none;
   }
-  .tools {
-    padding: 6px 10px;
-  }
   .choice {
-    min-height: 39px;
+    min-height: 40px;
   }
 }
 .picker i {

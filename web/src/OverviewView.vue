@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed } from "vue";
 import LatencyBlocks from "./LatencyBlocks.vue";
 type Dict = Record<string, any>;
 const props = defineProps<{
@@ -12,53 +12,36 @@ const props = defineProps<{
   delay: (n: Dict) => string;
   coreLabel: (id: string) => string;
 }>();
-const onlyIssues = ref(false);
+const routes = computed(() => {
+  const byId = new Map(props.nodes.map((n) => [n.id, n]));
+  const groups = new Map<string, { node: Dict; exit: string }[]>();
+  for (const n of props.nodes) {
+    if (!n.target) continue;
+    if (!groups.has(n.agent)) groups.set(n.agent, []);
+    groups.get(n.agent)!.push({ node: n, exit: byId.get(n.target)?.name });
+  }
+  return props.servers.flatMap((a) =>
+    (groups.get(a.id) || []).map((r) => ({ ...r, host: a.name })),
+  );
+});
 const overview = computed(() => {
-  const byID = new Map(props.nodes.map((n) => [n.id, n]));
-  const routes = new Map<
-    string,
-    { node: Dict; exit: string; status: string }[]
-  >();
   let direct = 0,
-    relay = 0,
     exit = 0;
   for (const n of props.nodes) {
-    if (n.target) {
-      relay++;
-      if (!routes.has(n.agent)) routes.set(n.agent, []);
-      routes
-        .get(n.agent)!
-        .push({
-          node: n,
-          exit: byID.get(n.target)?.name || "—",
-          status: props.delay(n),
-        });
-    } else if (n.direct_url || (n.role === "relay" && !n.bound)) direct++;
+    if (n.target) continue;
+    if (n.direct_url || (n.role === "relay" && !n.bound)) direct++;
     else exit++;
   }
-  let online = 0,
-    issues = 0;
-  const hosts = props.servers.map((a) => {
-    const state = props.panel.states[a.id];
-    const seen = props.panel.seen[a.id];
-    const connected = seen != null && state !== "离线";
-    if (connected) online++;
-    const lines = routes.get(a.id) || [];
-    const issue =
-      !connected ||
-      state === "应用失败" ||
-      props.panel.cores[a.id]?.state === "failed" ||
-      lines.some((r) => ["连接失败", "数据过期"].includes(r.status));
-    if (issue) issues++;
-    return { id: a.id, name: a.name, lines, state, seen, connected, issue };
-  });
-  return { hosts, online, issues, direct, relay, exit };
+  return {
+    online: props.servers.filter(
+      (a) =>
+        props.panel.seen[a.id] != null && props.panel.states[a.id] !== "离线",
+    ).length,
+    direct,
+    relay: routes.value.length,
+    exit,
+  };
 });
-const shown = computed(() =>
-  onlyIssues.value
-    ? overview.value.hosts.filter((h) => h.issue)
-    : overview.value.hosts,
-);
 function age(seconds?: number) {
   if (seconds == null) return "暂无心跳";
   if (seconds < 60) return `${seconds} 秒前`;
@@ -147,80 +130,6 @@ const historyPaths = computed(() => {
         <small>落地节点</small><b>{{ overview.exit }}</b>
       </div>
     </section>
-    <section>
-      <div class="row panelHead">
-        <h2>服务器与线路</h2>
-        <div class="toggle">
-          <button :aria-pressed="!onlyIssues" @click="onlyIssues = false">
-            全部 {{ servers.length }}</button
-          ><button
-            :class="{ warn: overview.issues }"
-            :aria-pressed="onlyIssues"
-            @click="onlyIssues = true"
-          >
-            需关注 {{ overview.issues }}
-          </button>
-        </div>
-      </div>
-      <div class="fleet">
-        <div class="host headings">
-          <span>服务器 · 心跳</span><span>sing-box</span
-          ><span>中转入口 → 落地</span><span>TCP 延迟 · 最近 12 次</span>
-        </div>
-        <div class="host" v-for="h in shown" :key="h.id">
-          <button class="hostName" @click="go('servers')">
-            <strong>{{ h.name }}</strong
-            ><small
-              ><i
-                :class="h.connected ? 'up' : h.seen == null ? '' : 'down'"
-              />{{ h.connected ? "在线" : h.seen == null ? "未上报" : "离线"
-              }}<template v-if="h.seen != null">
-                · {{ age(h.seen) }}</template
-              ></small
-            >
-          </button>
-          <div class="core">
-            <span
-              :class="{
-                warn:
-                  h.state === '应用失败' ||
-                  panel.cores[h.id]?.state === 'failed',
-              }"
-              >{{ coreLabel(h.id) }}</span
-            ><small v-if="h.connected">{{ h.state }}</small>
-          </div>
-          <div class="lines">
-            <button
-              v-for="r in h.lines"
-              :key="r.node.id"
-              @click="go('nodes', h.id)"
-              :title="r.node.name + ' · ' + r.node.port + ' → ' + r.exit"
-            >
-              <span class="path"
-                ><span>{{ r.node.name }}</span
-                ><template v-if="!r.node.name.endsWith(' → ' + r.exit)"
-                  ><em>→</em><span>{{ r.exit }}</span></template
-                ></span
-              ><LatencyBlocks :samples="samples(r.node)" :status="r.status" />
-            </button>
-            <button
-              v-if="!h.lines.length"
-              class="noRoute"
-              @click="go('nodes', h.id)"
-            >
-              无中转线路
-            </button>
-          </div>
-        </div>
-        <p v-if="!shown.length" class="empty">
-          {{
-            onlyIssues
-              ? "暂无需要关注的服务器"
-              : "添加服务器或启用本机后，在这里查看心跳和中转延迟。"
-          }}
-        </p>
-      </div>
-    </section>
     <div class="resources">
       <section class="pad">
         <div class="row">
@@ -283,6 +192,73 @@ const historyPaths = computed(() => {
           />
         </svg>
       </section>
+
+      <section>
+        <div class="panelHead row">
+          <h2>中转延迟</h2>
+          <small>入口 → 落地 · 最近 12 次</small>
+        </div>
+        <div class="monitorList" v-if="routes.length">
+          <button
+            v-for="r in routes"
+            :key="r.node.id"
+            class="monitorRow"
+            @click="go('nodes', r.node.agent)"
+          >
+            <span class="monitorName"
+              ><strong>{{ r.host }} → {{ r.exit }}</strong
+              ><small
+                >{{ r.node.name }} · 入口端口 {{ r.node.port }}</small
+              ></span
+            >
+            <LatencyBlocks :samples="samples(r.node)" :status="delay(r.node)" />
+          </button>
+        </div>
+        <p class="empty" v-else>暂无中转线路</p>
+      </section>
+      <section>
+        <div class="panelHead row">
+          <h2>服务器心跳</h2>
+          <small>Agent 状态 · 上次上报</small>
+        </div>
+        <div class="monitorList" v-if="servers.length">
+          <button
+            class="monitorRow"
+            v-for="a in servers"
+            :key="a.id"
+            @click="go('servers')"
+          >
+            <span class="monitorName"
+              ><strong>{{ a.name }}</strong
+              ><small
+                >sing-box · {{ coreLabel(a.id)
+                }}{{
+                  panel.states[a.id] === "应用失败" ? " · 应用失败" : ""
+                }}</small
+              ></span
+            >
+            <span class="pulse"
+              ><span
+                class="badge"
+                :class="{
+                  gray: panel.seen[a.id] == null,
+                  down:
+                    panel.seen[a.id] != null && panel.states[a.id] === '离线',
+                }"
+                >●
+                {{
+                  panel.seen[a.id] == null
+                    ? "未上报"
+                    : panel.states[a.id] === "离线"
+                      ? "离线"
+                      : "在线"
+                }}</span
+              ><small>{{ age(panel.seen[a.id]) }}</small></span
+            >
+          </button>
+        </div>
+        <p v-else class="empty">暂无服务器</p>
+      </section>
     </div>
   </div>
 </template>
@@ -321,124 +297,54 @@ em {
   font: 400 14px system-ui;
   color: var(--sub);
 }
-.toggle {
-  background: #f1f3f7;
-  display: flex;
-  padding: 3px;
-  border-radius: 6px;
-  gap: 2px;
-}
-.dashboard button {
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  padding: 0;
-  min-width: 0;
-}
-.toggle button {
-  padding: 4px 10px;
-  font-size: 12px;
-  color: #687181;
-}
-.toggle [aria-pressed="true"] {
-  background: white;
-  color: var(--main);
-  box-shadow: 0 1px 3px #14265414;
-}
-.dashboard .warn {
-  color: #ba443b;
-}
-.fleet {
-  max-height: 410px;
+.monitorList {
+  max-height: 310px;
   overflow: auto;
-  font-size: 13px;
 }
-.host {
-  display: grid;
-  grid-template-columns: minmax(110px, 1fr) minmax(88px, 0.7fr) minmax(0, 2.6fr);
-  align-items: center;
-  padding: 0 18px;
-  gap: 14px;
-  min-height: 62px;
-}
-.host + .host {
-  border-top: 1px solid #edf0f4;
-}
-.headings {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: #f8f9fb;
-  color: #637084;
-  min-height: 34px;
-  font-size: 12px;
-}
-.headings span:nth-child(3),
-.headings span:last-child {
-  grid-column: 3;
-  grid-row: 1;
-}
-.headings span:last-child {
-  justify-self: end;
-}
-.hostName,
-.core {
-  display: grid;
-  gap: 2px;
-  overflow-wrap: anywhere;
-}
-.hostName strong {
-  font-weight: 600;
-}
-.hostName i {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #9da6b4;
-  margin-right: 5px;
-}
-.hostName i.up {
-  background: #159a79;
-}
-.hostName i.down {
-  background: #d84c50;
-}
-.lines {
-  min-width: 0;
-}
-.lines button {
+.monitorRow {
   display: flex;
-  gap: 10px;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
   width: 100%;
-  min-height: 42px;
+  background: white;
+  color: inherit;
+  min-height: 62px;
+  padding: 6px 18px;
+  text-align: left;
+  font-weight: 400;
+  border-radius: 0;
 }
-.lines button + button {
-  border-top: 1px dashed var(--line);
+.monitorRow + .monitorRow {
+  border-top: 1px solid var(--line);
 }
-.lines .noRoute {
-  color: var(--sub);
-  font-size: 12px;
+.monitorRow:hover {
+  filter: none;
+  background: #f7f9fc;
 }
-.path {
-  display: flex;
+.monitorName {
+  display: grid;
+  flex: 1 1 120px;
   min-width: 0;
-  align-items: center;
-  gap: 8px;
+  gap: 4px;
+  overflow-wrap: anywhere;
 }
-.path span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.monitorName strong {
+  font-weight: 550;
 }
-.host button:hover {
-  color: #285be0;
+.pulse {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.down {
+  background: #fff0ef;
+  color: #b93540;
 }
 .resources {
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .meter {
   margin-top: 13px;
@@ -481,26 +387,6 @@ summary {
   color: #118564;
 }
 @media (max-width: 850px) {
-  .host {
-    grid-template-columns: 1fr auto;
-    gap: 6px;
-    padding: 12px 14px;
-  }
-  .headings {
-    display: none;
-  }
-  .core {
-    text-align: right;
-  }
-  .lines {
-    grid-column: 1/-1;
-  }
-  .lines button {
-    min-height: 32px;
-  }
-  .lines .noRoute {
-    display: none;
-  }
   .resources {
     grid-template-columns: 1fr;
   }
@@ -522,21 +408,14 @@ summary {
   .stats b {
     font-size: 22px;
   }
-  .lines button {
-    flex-wrap: wrap;
-    gap: 3px;
-  }
-  .path {
-    max-width: 100%;
-  }
   .panelHead {
     padding: 10px 12px;
   }
   .panelHead h2 {
     font-size: 14px;
   }
-  .toggle button {
-    padding: 4px 7px;
+  .monitorRow {
+    padding: 10px 12px;
   }
 }
 </style>
