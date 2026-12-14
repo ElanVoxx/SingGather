@@ -179,3 +179,9 @@ aside form small{display:block;margin-top:3px}
 .routePlan { padding: 10px 12px; background: #f1f6ff; border-radius: 5px; margin-bottom: 14px; }
 .routePlan div { display: grid; grid-template-columns: 64px minmax(0,1fr); gap: 6px; align-items: baseline; line-height: 1.7; overflow-wrap: anywhere; }
 .routePlan div:last-child { color: #2256ac; font-weight: 600; }
+
+.usedPorts { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 0 0 12px; overflow-wrap: anywhere; }
+.usedPorts span { font: 12px monospace; padding: 3px 6px; background: #f1f4f8; color: #455672; border-radius: 4px; }
+.usedPorts .taken { background: #ffebec; color: #b62933; }
+input[aria-invalid="true"] { border-color: #d44c54; margin-bottom: 4px; }
+dialog small[role="alert"] { display: block; margin-bottom: 12px; }

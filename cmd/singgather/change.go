@@ -262,8 +262,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 			if role != "relay" || f.Get("kind") != ss {
 				return "", errors.New("仅 SS2022 直连节点可允许作为中转出口")
 			}
-			legacy := op == "edit" && n.Dual && n.ip() == f.Get("ip")
-			if !legacy && !address(f.Get("ip")).Is6() {
+			if !address(f.Get("ip")).Is6() {
 				return "", errors.New("SS2022 直连节点仅支持 IPv6")
 			}
 		}

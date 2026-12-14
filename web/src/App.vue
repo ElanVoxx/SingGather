@@ -100,6 +100,25 @@ const exitGroups = computed(() => {
 });
 const routeEntry = computed(() => find(form.value.id));
 const routeExit = computed(() => find(form.value.target));
+const usedPorts = computed(() =>
+  nodes.value
+    .filter((n) => n.agent === form.value.agent)
+    .map((n) => Number(n.port))
+    .sort((a, b) => a - b),
+);
+const portConflict = computed(
+  () =>
+    mode.value === "route" &&
+    form.value.mode === "clone" &&
+    usedPorts.value.includes(Number(form.value.clone_port)),
+);
+function familyTag(host: string) {
+  return host.includes(":")
+    ? "【V6】"
+    : /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)
+      ? "【V4】"
+      : "【域名】";
+}
 const logs = computed(() =>
   panel.value.events.filter(
     (e: Dict) =>
@@ -127,6 +146,7 @@ const count = (host: string) =>
 const samples = (n: Dict): number[][] =>
   panel.value.latency?.[n.agent]?.[n.key] || [];
 function delay(n: Dict) {
+  if (core(n.agent).state === "paused") return "已暂停";
   const a = samples(n).at(-1);
   return panel.value.states[n.agent] === "离线"
     ? "离线"
@@ -405,14 +425,7 @@ function save() {
     error.value = "请核对节点 IP 与监听地址族";
     return;
   }
-  if (
-    mode.value === "route" &&
-    f.mode === "clone" &&
-    Number(f.clone_port) === routeEntry.value?.port
-  ) {
-    error.value = "新入口端口不能与原直连端口相同";
-    return;
-  }
+  if (portConflict.value) return;
   if (mode.value === "line" && f.id) {
     const old = find(f.id);
     if (!old) {
@@ -502,7 +515,6 @@ function line(n?: Dict, serverId = tab.value) {
     allow_exit: !!n?.allow_exit,
     bound: !!n?.bound,
     target: n?.target || "",
-    legacy4: !!n?.allow_exit && !n.ip.includes(":"),
     kind: n?.kind || "vless",
     ip: n?.ip || ip(a, 4),
     manualIps: n ? { [n.ip.includes(":") ? 6 : 4]: n.ip } : {},
@@ -679,6 +691,9 @@ function sortRows(ids: string[]) {
         :hw="hw"
         :nodes="nodes"
         :servers="servers"
+        :samples="samples"
+        :delay="delay"
+        :core-label="coreLabel"
         :go="go"
       />
       <template v-if="['servers', 'nodes'].includes(page)">
@@ -971,7 +986,10 @@ function sortRows(ids: string[]) {
               ><input type="checkbox" v-model="prefs.secure" />仅 HTTPS
               Cookie（请先确认 HTTPS 正常）</label
             >
-            <h2>Agent 心跳</h2>
+            <h2>远程 Agent 空闲心跳</h2>
+            <small
+              >登录或操作后约 2 分钟内按 5 秒上报，空闲时使用下方间隔。</small
+            >
             <select v-model="prefs.idle">
               <option v-for="v in [5, 15, 30, 45]" :value="v">
                 {{ v }} 秒
@@ -1159,9 +1177,6 @@ function sortRows(ids: string[]) {
             >
             <small v-else-if="form.allow_exit"
               >其他服务器可选此节点作为落地。绑定期间暂停直连，全部解绑后恢复。</small
-            >
-            <small v-if="form.legacy4"
-              >旧版 IPv4 节点保留原配置。取消勾选前请切换至 IPv6。</small
             > </template
           ><label
             >监听地址族<select
@@ -1266,14 +1281,32 @@ function sortRows(ids: string[]) {
             </div>
           </div>
           <template v-if="form.mode === 'clone'"
-            ><label
+            ><div class="usedPorts">
+              <small>{{ find(form.agent)?.name }} · sing-box 已配置端口</small
+              ><span
+                v-for="port in usedPorts"
+                :key="port"
+                :class="{ taken: port === Number(form.clone_port) }"
+                >{{ port }}</span
+              >
+            </div>
+            <label
               >新入口监听端口<input
+                :aria-invalid="portConflict"
                 type="number"
                 required
                 min="1"
                 max="65535"
-                v-model="form.clone_port" /></label
-            ><label
+                v-model="form.clone_port"
+            /></label>
+            <small class="error" v-if="portConflict" role="alert"
+              >端口
+              {{
+                form.clone_port
+              }}
+              已被该服务器的节点使用，请换一个端口。</small
+            >
+            <label
               >新节点名称<input
                 required
                 maxlength="60"
@@ -1298,8 +1331,8 @@ function sortRows(ids: string[]) {
               </option>
               <optgroup v-for="g in exitGroups" :key="g.id" :label="g.name">
                 <option v-for="x in g.items" :key="x.id" :value="x.id">
-                  {{ x.name }} ·
-                  {{ x.kind === "socks" ? "SOCKS5" : "SS2022" }} · {{ x.port
+                  {{ x.name }} {{ familyTag(x.server) }} ·
+                  {{ x.kind === "socks" ? "SOCKS5" : "SS2022"
                   }}{{ x.note ? " · " + x.note : "" }}
                 </option>
               </optgroup>
@@ -1363,7 +1396,9 @@ function sortRows(ids: string[]) {
         >
         <button
           :disabled="
-            busy || (mode === 'route' && form.mode === 'clone' && !form.target)
+            busy ||
+            portConflict ||
+            (mode === 'route' && form.mode === 'clone' && !form.target)
           "
         >
           {{

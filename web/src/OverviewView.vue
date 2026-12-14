@@ -1,13 +1,36 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import LatencyBlocks from "./LatencyBlocks.vue";
 type Dict = Record<string, any>;
 const props = defineProps<{
   panel: Dict;
   hw: Dict;
   nodes: Dict[];
   servers: Dict[];
-  go: (page: string) => void;
+  go: (page: string, host?: string) => void;
+  samples: (n: Dict) => number[][];
+  delay: (n: Dict) => string;
+  coreLabel: (id: string) => string;
 }>();
+const routes = computed(() => {
+  const byId = new Map(props.nodes.map((n) => [n.id, n]));
+  const groups = new Map<string, { node: Dict; exit: string }[]>();
+  for (const n of props.nodes) {
+    if (!n.target) continue;
+    if (!groups.has(n.agent)) groups.set(n.agent, []);
+    groups.get(n.agent)!.push({ node: n, exit: byId.get(n.target)?.name });
+  }
+  return props.servers.flatMap((a) =>
+    (groups.get(a.id) || []).map((r) => ({ ...r, host: a.name })),
+  );
+});
+function age(seconds?: number) {
+  if (seconds == null) return "暂无心跳";
+  if (seconds < 60) return `${seconds} 秒前`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`;
+  return `${Math.floor(seconds / 86400)} 天前`;
+}
 const stats = computed(() => [
   ["服务器", props.servers.length, "servers"],
   [
@@ -143,4 +166,120 @@ const historyPaths = computed(() => {
       </dl>
     </section>
   </div>
+
+  <div class="dashgrid monitors">
+    <section>
+      <div class="panelHead row">
+        <h2>中转延迟</h2>
+        <small>入口 → 落地 · 最近 12 次</small>
+      </div>
+      <div class="monitorList" v-if="routes.length">
+        <button
+          v-for="r in routes"
+          :key="r.node.id"
+          class="monitorRow"
+          @click="go('nodes', r.node.agent)"
+        >
+          <span class="monitorName"
+            ><strong>{{ r.host }} → {{ r.exit }}</strong
+            ><small>{{ r.node.name }} · 入口端口 {{ r.node.port }}</small></span
+          >
+          <LatencyBlocks :samples="samples(r.node)" :status="delay(r.node)" />
+        </button>
+      </div>
+      <p class="empty" v-else>暂无中转线路</p>
+    </section>
+    <section>
+      <div class="panelHead row">
+        <h2>服务器心跳</h2>
+        <small>Agent 状态 · 上次上报</small>
+      </div>
+      <div class="monitorList" v-if="servers.length">
+        <button
+          class="monitorRow"
+          v-for="a in servers"
+          :key="a.id"
+          @click="go('servers')"
+        >
+          <span class="monitorName"
+            ><strong>{{ a.name }}</strong
+            ><small
+              >sing-box · {{ coreLabel(a.id)
+              }}{{
+                panel.states[a.id] === "应用失败" ? " · 应用失败" : ""
+              }}</small
+            ></span
+          >
+          <span class="pulse"
+            ><span
+              class="badge"
+              :class="{
+                gray: panel.seen[a.id] == null,
+                down: panel.seen[a.id] != null && panel.states[a.id] === '离线',
+              }"
+              >●
+              {{
+                panel.seen[a.id] == null
+                  ? "未上报"
+                  : panel.states[a.id] === "离线"
+                    ? "离线"
+                    : "在线"
+              }}</span
+            ><small>{{ age(panel.seen[a.id]) }}</small></span
+          >
+        </button>
+      </div>
+      <p v-else class="empty">暂无服务器</p>
+    </section>
+  </div>
 </template>
+<style scoped>
+.monitors {
+  margin-top: 16px;
+}
+.monitorList {
+  max-height: 320px;
+  overflow: auto;
+}
+.monitorRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  width: 100%;
+  background: white;
+  color: inherit;
+  padding: 12px 18px;
+  text-align: left;
+  font-weight: 400;
+  border-radius: 0;
+}
+.monitorRow + .monitorRow {
+  border-top: 1px solid var(--line);
+}
+.monitorRow:hover {
+  filter: none;
+  background: #f7f9fc;
+}
+.monitorName {
+  display: grid;
+  flex: 1 1 120px;
+  min-width: 0;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.monitorName strong {
+  font-weight: 550;
+}
+.pulse {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.down {
+  background: #fff0ef;
+  color: #b93540;
+}
+</style>
