@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"github.com/gorilla/websocket"
 	"net/url"
 	"reflect"
@@ -173,4 +174,66 @@ func TestAllowExitLifecycle(t *testing.T) {
 	if _, err = s.mutate(f); err == nil {
 		t.Fatal("VLESS allowed")
 	}
+}
+
+func TestTabLayout(t *testing.T) {
+	s := testServer(t)
+	add := func(name string) string {
+		t.Helper()
+		if _, err := s.mutate(values("op", "agent", "panel", "https://example.org", "name", name)); err != nil {
+			t.Fatal(err)
+		}
+		return s.Nodes[len(s.Nodes)-1].ID
+	}
+	a, b, c := add("A"), add("B"), add("C")
+	order := func(rows ...[]string) error {
+		raw, _ := json.Marshal(rows)
+		_, err := s.mutate(values("op", "order", "group", "tabs", "rows", string(raw)))
+		return err
+	}
+	if err := order([]string{c, "url"}, []string{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := order([]string{c}, []string{"url", a, b}, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ids := range [][]string{{a, b, c}, {a, b, c, "url", "url"}, {a, b, "url"}, {a, b, b, "url"}, {a, b, c, "url", "unknown"}} {
+		if order(ids) == nil {
+			t.Fatal("accepted invalid tab layout")
+		}
+	}
+	if err := s.preferences(values("idle", "15", "hours", "4", "attempts", "10")); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want []string, urlIndex int, rows []int) {
+		t.Helper()
+		state, e := load(s.db)
+		if e != nil {
+			t.Fatal(e)
+		}
+		l := state.Prefs.Tabs
+		if l == nil || l.URL != urlIndex || !reflect.DeepEqual(l.Rows, rows) {
+			t.Fatal(l)
+		}
+		var got []string
+		for _, n := range state.Nodes.ordered() {
+			got = append(got, n.ID)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatal(got)
+		}
+		if e = s.snapshot().check(s.port); e != nil {
+			t.Fatal(e)
+		}
+	}
+	check([]string{c, a, b}, 1, []int{1, 3})
+	if _, err := s.mutate(values("op", "delete", "id", c)); err != nil {
+		t.Fatal(err)
+	}
+	d := add("D")
+	check([]string{a, b, d}, 0, []int{0, 3})
+	if _, err := s.mutate(values("op", "delete", "id", b)); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{a, d}, 0, []int{0, 2})
 }

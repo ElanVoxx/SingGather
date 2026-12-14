@@ -90,7 +90,8 @@ func (s *server) commitNodes(next State) error {
 			notify[id] = true
 		}
 	}
-	if len(changed) == 0 && len(before) == len(after) {
+	layoutChanged := !reflect.DeepEqual(s.Prefs.Tabs, next.Prefs.Tabs)
+	if !layoutChanged && len(changed) == 0 && len(before) == len(after) {
 		return nil
 	}
 	tx, err := s.db.Begin()
@@ -98,6 +99,15 @@ func (s *server) commitNodes(next State) error {
 		return err
 	}
 	defer tx.Rollback()
+	if layoutChanged {
+		b, e := json.Marshal(next.Prefs)
+		if e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`UPDATE settings SET prefs=? WHERE id=1`, string(b)); e != nil {
+			return e
+		}
+	}
 	for id := range before {
 		if after[id] == nil {
 			if _, err = tx.Exec(`DELETE FROM nodes WHERE id=?`, id); err != nil {

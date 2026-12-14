@@ -7,7 +7,7 @@ import BackupPanel from "./BackupPanel.vue";
 import LatencyBlocks from "./LatencyBlocks.vue";
 import ExitPicker from "./ExitPicker.vue";
 import DomainInput from "./DomainInput.vue";
-import { vSort } from "./sort";
+import { vSort, vTabSort } from "./sort";
 type Dict = Record<string, any>;
 const origin = location.origin;
 const locationPath = location.pathname;
@@ -82,6 +82,20 @@ const all = computed<Dict[]>(() => panel.value.nodes || []),
   nodes = computed(() => all.value.filter((n) => n.role !== "agent"));
 const byId = computed(() => new Map(all.value.map((n) => [n.id, n])));
 const find = (id: string) => byId.value.get(id);
+const tabRows = computed(() => {
+  const ids = servers.value.map((n) => n.id as string);
+  const layout = panel.value.prefs.tabs;
+  ids.splice(layout?.url ?? 0, 0, "url");
+  const rows: string[][] = [];
+  let pos = 0;
+  for (const count of layout?.rows ?? []) {
+    rows.push(ids.slice(pos, pos + count));
+    pos += count;
+  }
+  rows.push(ids.slice(pos));
+  return rows;
+});
+const firstTab = () => tabRows.value.find((row) => row.length)?.[0] || "url";
 const visible = computed(() =>
   (page.value === "servers"
     ? servers.value
@@ -177,7 +191,7 @@ function decodePage() {
   const u = new URL(location.href);
   const key = u.searchParams.get("page") || "overview";
   page.value = Object.hasOwn(pages, key) ? key : "overview";
-  tab.value = u.hash.slice(1) || "url";
+  tab.value = u.hash.slice(1) || firstTab();
   logHost.value = u.searchParams.get("server") || "";
   query.value = "";
   level.value = "";
@@ -249,7 +263,7 @@ async function refresh(full = false) {
       d = await api("panel");
       full = true;
     }
-    if (seq !== sequence) return;
+    if (seq !== sequence || (!full && savingOrder)) return;
     const changedPrefs =
       full &&
       page.value === "settings" &&
@@ -258,8 +272,12 @@ async function refresh(full = false) {
     Object.assign(panel.value, d);
     if (full) {
       if (!changedPrefs) prefs.value = { ...d.prefs };
-      if (page.value === "nodes" && tab.value !== "url" && !find(tab.value))
-        tab.value = "url";
+      if (
+        page.value === "nodes" &&
+        (!location.hash ||
+          (tab.value !== "url" && find(tab.value)?.role !== "agent"))
+      )
+        tab.value = firstTab();
     }
     if (page.value === "overview") {
       const hardware = await api("hardware");
@@ -292,7 +310,8 @@ onMounted(async () => {
   session.value = await api("session");
   await refresh(true);
   timer = window.setInterval(() => {
-    if (!busy.value && !document.querySelector("dialog[open]")) refresh();
+    if (!busy.value && !document.querySelector("dialog[open],.sort-chosen"))
+      refresh();
   }, 5000);
   window.addEventListener("popstate", back);
 });
@@ -630,30 +649,67 @@ function eraseRule(item: Dict) {
     send({ slug: item.name, revision: item.revision, delete: "1" }, "rulesets");
 }
 let savingOrder = false;
-async function reorder(ids: string[], group: string) {
+async function reorder(ids: string[], group: string, rows?: string[][]) {
   if (savingOrder || busy.value) return;
   const old = panel.value.nodes as Dict[];
   const indexed = new Map(old.map((n) => [n.id, n]));
   const set = new Set(ids);
   let i = 0;
   if (set.size !== ids.length || !ids.every((id) => indexed.has(id))) return;
+  const oldLayout = panel.value.prefs.tabs;
+  if (rows) {
+    const tabs = {
+      url: rows.flat().indexOf("url"),
+      rows: rows.slice(0, -1).map((row) => row.length),
+    };
+    panel.value.prefs.tabs = tabs;
+    prefs.value.tabs = tabs;
+    if (!location.hash)
+      history.replaceState(
+        {},
+        "",
+        location.pathname + location.search + "#" + tab.value,
+      );
+  }
+  sequence++;
   savingOrder = true;
   busy.value = true;
   panel.value.nodes = old.map((n) =>
     set.has(n.id) ? indexed.get(ids[i++]) : n,
   );
   try {
-    await api("order", { group, id: ids });
+    await api(
+      "order",
+      rows ? { group, rows: JSON.stringify(rows) } : { group, id: ids },
+    );
   } catch (e: any) {
     panel.value.nodes = old;
+    if (rows) {
+      panel.value.prefs.tabs = oldLayout;
+      prefs.value.tabs = oldLayout;
+    }
     error.value = e.message;
   } finally {
     savingOrder = false;
     busy.value = false;
   }
 }
-function sortTabs(ids: string[]) {
-  reorder(ids, "servers");
+function saveTabs(rows: string[][]) {
+  return reorder(
+    rows.flat().filter((id) => id !== "url"),
+    "tabs",
+    rows,
+  );
+}
+
+function addRow() {
+  saveTabs([...tabRows.value, []]);
+}
+function mergeRow(index: number) {
+  const rows = tabRows.value.map((r) => [...r]);
+  rows[index - 1].push(...rows[index]);
+  rows.splice(index, 1);
+  saveTabs(rows);
 }
 function sortRows(ids: string[]) {
   reorder(ids, page.value);
@@ -732,23 +788,54 @@ function sortRows(ids: string[]) {
         :go="go"
       />
       <template v-if="['servers', 'nodes'].includes(page)">
-        <nav class="tabs" v-if="page === 'nodes'" v-sort="sortTabs">
-          <button
-            :class="{ active: tab === 'url' }"
-            @click="go('nodes', 'url')"
-          >
-            URL 节点 <em>{{ count("url") }}</em></button
-          ><button
-            v-for="a in servers"
-            :key="a.id"
-            :data-sort-id="a.id"
-            :class="{ active: tab === a.id }"
-            @click="go('nodes', a.id)"
-          >
-            <span class="grip" title="拖动排序" @click.stop></span>{{ a.name }}
-            <em>{{ count(a.id) }}</em>
-          </button>
-        </nav>
+        <div v-if="page === 'nodes'" class="tabRows">
+          <div class="tabLine" v-for="(row, index) in tabRows" :key="index">
+            <nav
+              class="tabs"
+              v-tab-sort="saveTabs"
+              :aria-label="`节点分组第 ${index + 1} 行`"
+              :class="{ emptyRow: !row.length }"
+            >
+              <button
+                v-for="id in row"
+                :key="id"
+                :data-sort-id="id"
+                :class="{ active: tab === id }"
+                @click="go('nodes', id)"
+              >
+                <span
+                  class="grip"
+                  title="拖动排序或移到其他行"
+                  @click.stop
+                ></span
+                >{{ id === "url" ? "URL 节点" : find(id)?.name
+                }}<em>{{ count(id) }}</em>
+              </button>
+            </nav>
+            <button
+              v-if="index === 0"
+              class="rowAction"
+              title="添加一行"
+              aria-label="添加一行"
+              :disabled="
+                busy || tabRows.length >= 64 || tabRows.some((r) => !r.length)
+              "
+              @click="addRow"
+            >
+              ＋
+            </button>
+            <button
+              v-else
+              class="rowAction"
+              title="合并到上一行"
+              aria-label="合并到上一行"
+              :disabled="busy"
+              @click="mergeRow(index)"
+            >
+              −
+            </button>
+          </div>
+        </div>
         <section>
           <div class="pad row">
             <h2>
@@ -1349,34 +1436,29 @@ function sortRows(ids: string[]) {
                 >{{ port }}</span
               >
             </div>
-            <label
-              >新入口监听端口<input
-                :aria-invalid="portConflict"
-                type="number"
-                required
-                min="1"
-                max="65535"
-                v-model="form.clone_port"
-            /></label>
+            <div class="fields">
+              <label
+                >新入口监听端口<input
+                  :aria-invalid="portConflict"
+                  type="number"
+                  required
+                  min="1"
+                  max="65535"
+                  v-model="form.clone_port"
+              /></label>
+              <label
+                >新节点名称<input
+                  required
+                  maxlength="60"
+                  v-model="form.clone_name"
+                  @input="form.customCloneName = true"
+              /></label>
+            </div>
             <small class="error" v-if="portConflict" role="alert"
               >端口
               {{ form.clone_port }}
               已被该服务器的节点使用，请换一个端口。</small
-            >
-            <label
-              >新节点名称<input
-                required
-                maxlength="60"
-                v-model="form.clone_name"
-                @input="form.customCloneName = true" /></label
-            ><label
-              >新节点分享 IP<input required v-model="form.clone_ip" /></label
-            ><label class="check"
-              ><input
-                type="checkbox"
-                v-model="form.inherit"
-              />复制原节点认证信息</label
-            ></template
+            > </template
           ><ExitPicker
             :groups="exitGroups"
             :clone="form.mode === 'clone'"
@@ -1385,6 +1467,16 @@ function sortRows(ids: string[]) {
               form.target = $event;
               fillExit();
             " />
+          <template v-if="form.mode === 'clone'"
+            ><label
+              >新节点分享 IP<input required v-model="form.clone_ip" /></label
+            ><label class="check"
+              ><input
+                type="checkbox"
+                v-model="form.inherit"
+              />复制原节点认证信息</label
+            ></template
+          >
           <p class="notice" v-if="!exitGroups.length">
             暂无可用落地。请在其他服务器创建落地节点，或导入非直连 URL。
           </p>

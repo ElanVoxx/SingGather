@@ -67,6 +67,23 @@ func (p portable) check(port int) error {
 			return errors.New("备份中的本机节点占用了当前管理端口")
 		}
 	}
+	if l := p.Prefs.Tabs; l != nil {
+		slots := 1
+		for _, n := range p.Nodes {
+			if n.Role == "agent" {
+				slots++
+			}
+		}
+		if l.URL < 0 || l.URL >= slots || len(l.Rows) >= 64 {
+			return invalid
+		}
+		for _, count := range l.Rows {
+			if count < 0 || count > slots {
+				return invalid
+			}
+			slots -= count
+		}
+	}
 	return p.Nodes.valid()
 }
 func backupCipher(pass string, salt []byte) (cipher.AEAD, error) {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -121,9 +122,15 @@ func (s *State) change(f url.Values, port int) (string, error) {
 				return "", errors.New("请先解除引用此节点的线路")
 			}
 		}
+		if n.Role == "agent" && s.Prefs.Tabs != nil {
+			s.removeTab(id)
+		}
 		s.Nodes = slices.DeleteFunc(ns, func(x *Node) bool { return x.ID == id })
 	case "order":
 		group := f.Get("group")
+		if group == "tabs" {
+			return "", s.orderTabs(f)
+		}
 		if group != "nodes" && group != "servers" {
 			return "", bad
 		}
@@ -338,4 +345,73 @@ func (ns Nodes) normalizeVia(dest *Node, next M) {
 			entry.Via = overrides
 		}
 	}
+}
+
+// Save layout and ranks atomically; reject stale/incomplete tab lists.
+func (s *State) orderTabs(f url.Values) error {
+	var rows [][]string
+	bad := errors.New("分组布局已变化，请刷新后重试")
+	if json.Unmarshal([]byte(f.Get("rows")), &rows) != nil || len(rows) < 1 || len(rows) > 64 {
+		return bad
+	}
+	servers := map[string]*Node{}
+	for _, n := range s.Nodes {
+		if n.Role == "agent" {
+			servers[n.ID] = n
+		}
+	}
+	layout := &TabLayout{URL: -1, Rows: []int{}}
+	rank := 0
+	for i, row := range rows {
+		if row == nil {
+			return bad
+		}
+		if i < len(rows)-1 {
+			layout.Rows = append(layout.Rows, len(row))
+		}
+		for _, id := range row {
+			if id == "url" && layout.URL < 0 {
+				layout.URL = rank
+				continue
+			}
+			n := servers[id]
+			if n == nil {
+				return bad
+			}
+			delete(servers, id)
+			n.Rank = ptr(rank)
+			rank++
+		}
+	}
+	if layout.URL < 0 || len(servers) != 0 {
+		return bad
+	}
+	s.Prefs.Tabs = layout
+	return nil
+}
+func (s *State) removeTab(id string) {
+	pos := 0
+	for _, n := range s.Nodes.ordered() {
+		if n.ID == id {
+			break
+		}
+		if n.Role == "agent" {
+			pos++
+		}
+	}
+	l := *s.Prefs.Tabs
+	l.Rows = slices.Clone(l.Rows)
+	if pos < l.URL {
+		l.URL--
+	} else {
+		pos++
+	}
+	for i, count := range l.Rows {
+		if pos < count {
+			l.Rows[i]--
+			break
+		}
+		pos -= count
+	}
+	s.Prefs.Tabs = &l
 }

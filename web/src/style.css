@@ -28,7 +28,7 @@ td:last-child { text-align: right; }
 .notice { background: #ebf2ff; color: #3158aa; padding: 14px; border-radius: 10px; margin: 12px 0; }
 svg { vertical-align: middle; }
 .error { padding: 12px; background: #ffecec; border-radius: 8px; margin-bottom: 12px; }
-.tabs+section { margin-top: 12px; }
+.tabRows+section { margin-top: 12px; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .fields>* { min-width: 0; }
 .scroll td:last-child { white-space: nowrap; }
@@ -71,7 +71,12 @@ section, dialog { background: white; border: 1px solid var(--line); border-radiu
 section { overflow: hidden; margin: 16px 0; }
 .pad, .panelHead { padding: 14px 18px; }
 .panelHead { border-bottom: 1px solid var(--line); }
-.tabs { display: flex; overflow-x: auto; margin: 4px 0 0; background: transparent; border-bottom: 1px solid var(--line); padding: 0; gap: 12px; }
+.tabLine {display:flex;align-items:center;gap:8px}
+.rowAction {flex:none;width:29px;height:29px;padding:0;background:white;color:#50617b;border:1px solid #dce2eb;font:18px/1 system-ui}
+.rowAction:hover{color:#245ec1;border-color:#abc5f1}
+.tabs.emptyRow {border:1px dashed #bac8dc;align-items:center;justify-content:center}
+.tabs:empty::before{content:'将服务器或 URL 节点拖到此处';font-size:12px;color:#71819b;pointer-events:none}
+.tabs {flex:1;min-width:0;min-height:44px; display: flex; overflow-x: auto; margin: 4px 0 0; background: transparent; border-bottom: 1px solid var(--line); padding: 0; gap: 12px; }
 .tabs button { background: transparent; white-space: nowrap; gap: 4px; height: 43px; border-radius: 0; padding: 8px 6px; border-bottom: 2px solid transparent; color: #6a7380; }
 .tabs button.active { border-color: #111; color: #111; background: transparent; box-shadow: none; }
 .tabs em { font: 12px system-ui; opacity: .8; margin: 0 0 0 3px; background: #ebeef3; color: #687182; padding: 1px 5px; border-radius: 4px; }
@@ -105,7 +110,7 @@ aside form small{display:block;margin-top:3px}
 [data-sort-id].sort-placeholder{background:#edf4ff;color:#4267ab}
 .sort-placeholder>*{opacity:.36}
 .sortable-fallback{background:white;display:table;box-shadow:0 6px 18px #14265424;opacity:.94!important;cursor:grabbing}
-.tabs .sortable-fallback{display:flex;background:white}
+button.sortable-fallback{display:flex;align-items:center;white-space:nowrap;background:white;color:#37475c;padding:6px;gap:4px}button.sortable-fallback em{font-style:normal;color:#71819b}
 .sort-chosen .grip{color:#285ce7}
 .cfgBar,.cfgGroup,.cfgMeta,.copyConfirm>div{display:flex;gap:8px;align-items:center}
 .cfgBar,.cfgMeta{justify-content:space-between;flex-wrap:wrap;margin:12px 0}

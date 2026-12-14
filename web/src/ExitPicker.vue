@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, nextTick } from "vue";
 type NodeItem = Record<string, any>;
 const props = defineProps<{
   groups: { id: string; name: string; items: NodeItem[] }[];
@@ -7,8 +7,10 @@ const props = defineProps<{
   modelValue: string;
 }>();
 const emit = defineEmits<{ "update:modelValue": [id: string] }>();
-const picker = ref<HTMLDialogElement>(),
-  list = ref<HTMLElement>();
+const picker = ref<HTMLElement>(),
+  trigger = ref<HTMLButtonElement>(),
+  list = ref<HTMLElement>(),
+  expanded = ref(false);
 function family(host: string) {
   return host.includes(":")
     ? "V6"
@@ -16,34 +18,42 @@ function family(host: string) {
       ? "V4"
       : "域名";
 }
-const rows = computed(() =>
-  props.groups.flatMap((g) =>
-    g.items.map((n) => ({
-      id: n.id,
-      name: n.name,
-      server: g.name,
-      tag: family(n.server),
-      protocol: n.kind === "socks" ? "SOCKS5" : "SS2022",
-      note: n.note || "",
-      address: n.server,
-    })),
-  ),
-);
-const selected = computed(() =>
-  rows.value.find((x) => x.id === props.modelValue),
-);
-function open() {
-  picker.value?.showModal();
-  if (list.value) list.value.scrollTop = 0;
+const selected = computed(() => {
+  for (const g of props.groups) {
+    const n = g.items.find((x) => x.id === props.modelValue);
+    if (n) return n;
+  }
+});
+async function toggle() {
+  expanded.value = !expanded.value;
+  if (!expanded.value) return;
+  await nextTick();
+  list.value?.scrollIntoView({ block: "nearest" });
   list.value
     ?.querySelector("[aria-pressed=true]")
     ?.scrollIntoView({ block: "nearest" });
 }
 function choose(id: string) {
   if (id !== props.modelValue) emit("update:modelValue", id);
-  picker.value?.close();
+  close();
 }
-function move(step: number) {
+function close() {
+  expanded.value = false;
+  trigger.value?.focus({ preventScroll: true });
+}
+function blur(e: FocusEvent) {
+  if (!picker.value?.contains(e.relatedTarget as Node)) expanded.value = false;
+}
+function escape(e: KeyboardEvent) {
+  if (expanded.value) {
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  }
+}
+async function move(step: number) {
+  if (!expanded.value) await toggle();
+  if (!list.value) return;
   const opts = Array.from(
     list.value!.querySelectorAll<HTMLButtonElement>(".choice"),
   );
@@ -59,181 +69,164 @@ function move(step: number) {
 }
 </script>
 <template>
-  <div class="picker">
+  <div
+    ref="picker"
+    class="picker"
+    @focusout="blur"
+    @keydown.esc="escape"
+    @keydown.down.prevent="move(1)"
+    @keydown.up.prevent="move(-1)"
+  >
     <label for="exitTrigger">落地节点</label>
     <button
+      ref="trigger"
       type="button"
       id="exitTrigger"
-      aria-haspopup="dialog"
+      :aria-expanded="expanded"
+      aria-controls="exitList"
       class="trigger"
-      @click="open"
+      @click="toggle"
     >
       <span>{{
         selected?.name || (clone ? "请选择落地节点" : "本机直出")
       }}</span
-      ><i v-if="selected" :class="selected.tag">{{ selected.tag }}</i
-      ><b>⌄</b>
+      ><i v-if="selected" :class="family(selected.server)">{{
+        family(selected.server)
+      }}</i
+      ><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+        <path
+          d="M3 6l5 5 5-5"
+          stroke="currentColor"
+          fill="none"
+          stroke-width="1.5"
+        />
+      </svg>
     </button>
-    <dialog
-      ref="picker"
-      aria-label="选择落地节点"
-      @keydown.down.prevent="move(1)"
-      @keydown.up.prevent="move(-1)"
-      @cancel.stop
+    <div
+      ref="list"
+      id="exitList"
+      v-show="expanded"
+      class="options"
+      @mousedown.prevent
     >
-      <div class="head row">
-        <h2>
-          选择落地节点 <small>{{ rows.length }} 个</small>
-        </h2>
-        <button type="button" class="link" @click="picker?.close()">
-          取消
-        </button>
-      </div>
       <button
-        v-if="!clone"
         type="button"
-        class="direct"
+        v-if="!clone"
+        class="choice direct"
         :aria-pressed="!modelValue"
         @click="choose('')"
       >
         本机直出 · 不使用落地
       </button>
-      <div class="columns">
-        <span>服务器</span><span>落地节点</span><span>备注</span
-        ><span>协议</span><span>地址</span>
-      </div>
-      <div ref="list" class="options">
+      <div v-for="g in groups" :key="g.id" role="group" :aria-label="g.name">
+        <div class="groupTitle">{{ g.name }}</div>
         <button
-          v-for="r in rows"
           type="button"
-          :key="r.id"
+          v-for="x in g.items"
+          :key="x.id"
           class="choice"
-          :title="
-            [r.server, r.name, r.address, r.note].filter(Boolean).join(' · ')
-          "
-          :aria-pressed="r.id === modelValue"
-          @click="choose(r.id)"
+          :title="[x.name, x.note, x.server].filter(Boolean).join(' · ')"
+          :aria-pressed="x.id === modelValue"
+          @click="choose(x.id)"
         >
-          <small>{{ r.server }}</small
-          ><span>{{ r.name }}</span
-          ><small class="memo">{{ r.note || "—" }}</small
-          ><small>{{ r.protocol }}</small
-          ><i :class="r.tag">{{ r.tag }}</i>
+          <span>{{ x.name }}</span
+          ><small>{{ x.note }}</small
+          ><small>{{ x.kind === "socks" ? "SOCKS5" : "SS2022" }}</small
+          ><i :class="family(x.server)">{{ family(x.server) }}</i>
         </button>
-        <p v-if="!rows.length" class="empty">暂无可用落地节点</p>
       </div>
-    </dialog>
+    </div>
   </div>
 </template>
 <style scoped>
 .picker {
-  margin-bottom: 14px;
+  margin: 0 0 14px;
 }
-dialog {
-  width: min(560px, 94vw);
-  padding: 0;
-  overflow: hidden;
-}
-dialog[open] {
-  display: flex;
-  flex-direction: column;
-  max-height: 88dvh;
-}
-.head {
-  padding: 10px 18px;
-}
-.head h2 {
-  margin: 0;
-}
-.head small {
-  margin-left: 5px;
-  font-weight: 400;
-}
-.trigger,
-.choice,
-.direct {
+.picker button {
   background: white;
   color: inherit;
-  font: inherit;
   text-align: left;
+  font: inherit;
+  width: 100%;
 }
 .trigger {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 9px 12px;
-  width: 100%;
   border: 1px solid #d8e0ec;
   margin-top: 5px;
 }
 .trigger span {
   flex: 1;
 }
-.trigger b {
-  color: var(--sub);
+.trigger[aria-expanded="true"] {
+  outline: 2px solid #dfeaff;
+  border-color: #759ded;
 }
-.columns,
-.choice {
-  display: grid;
-  align-items: center;
-  grid-template-columns:
-    minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr)
-    64px 36px;
-  gap: 12px;
-  padding: 0 18px;
-}
-.choice,
-.direct {
-  border-radius: 0;
-  min-height: 36px;
-  width: 100%;
-  font-size: 13px;
-  border-top: 1px solid #f0f2f6;
-}
-.direct {
-  padding: 6px 18px;
-}
-.columns {
-  background: #f7f8fa;
-  color: #657185;
-  font-size: 12px;
-  min-height: 30px;
+.trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
 }
 .options {
-  overflow-y: auto;
+  margin-top: 5px;
+  border: 1px solid #d2dbe7;
+  border-radius: 5px;
+  max-height: min(340px, 44dvh);
+  overflow: auto;
   overscroll-behavior: contain;
-  max-height: min(48dvh, 288px);
+  box-shadow: 0 4px 12px #0b285511;
+  padding: 4px;
 }
-button span,
-button small {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.choice small {
+.groupTitle {
+  padding: 4px 9px;
   font-size: 12px;
-  color: #647184;
+  color: #60718a;
+  background: #f4f7fb;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
-button:hover,
-button[aria-pressed="true"],
-button:focus-visible {
+.picker .choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 55px 38px;
+  gap: 6px;
+  align-items: center;
+  min-height: 34px;
+  font-size: 13px;
+  position: relative;
+  padding: 5px 8px 5px 28px;
+}
+.picker .direct {
+  display: block;
+}
+.choice i {
+  justify-self: end;
+}
+.choice[aria-pressed="true"]::before {
+  content: "✓";
+  position: absolute;
+  left: 9px;
+  color: #205bd0;
+}
+.choice:hover,
+.choice:focus-visible,
+.choice[aria-pressed="true"] {
   background: #eef4ff;
   color: #235fc6;
   filter: none;
 }
-@media (max-width: 540px) {
-  .choice,
-  .columns {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) 49px 33px;
-    gap: 7px;
-    padding: 0 10px;
+.picker span,
+.choice small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 440px) {
+  .picker .choice {
+    grid-template-columns: minmax(0, 1fr) 55px 38px;
+    min-height: 39px;
   }
-  .memo,
-  .columns span:nth-child(3) {
+  .choice small:first-of-type {
     display: none;
-  }
-  .choice {
-    min-height: 40px;
   }
 }
 .picker i {

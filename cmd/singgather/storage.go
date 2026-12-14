@@ -7,13 +7,20 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// Counts for all but the last row; new servers append to the last row.
+// URL occupies a display slot only and never becomes an Agent.
+type TabLayout struct {
+	URL  int   `json:"url"`
+	Rows []int `json:"rows"`
+}
 type Prefs struct {
-	Hours    int    `json:"hours"`
-	Attempts int    `json:"attempts"`
-	Idle     int    `json:"idle"`
-	Sharing  bool   `json:"sharing"`
-	Secure   bool   `json:"secure"`
-	Entry    string `json:"entry"`
+	Tabs     *TabLayout `json:"tabs,omitempty"`
+	Hours    int        `json:"hours"`
+	Attempts int        `json:"attempts"`
+	Idle     int        `json:"idle"`
+	Sharing  bool       `json:"sharing"`
+	Secure   bool       `json:"secure"`
+	Entry    string     `json:"entry"`
 }
 type Rule struct {
 	Name     string   `json:"name"`
@@ -30,7 +37,7 @@ type State struct {
 }
 
 func blank() State {
-	return State{Nodes: Nodes{}, Prefs: Prefs{8, 5, 30, true, true, ""}, Rules: map[string]Rule{}}
+	return State{Nodes: Nodes{}, Prefs: Prefs{Hours: 8, Attempts: 5, Idle: 30, Sharing: true, Secure: true}, Rules: map[string]Rule{}}
 }
 func openDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path)

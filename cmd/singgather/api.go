@@ -245,7 +245,7 @@ func (s *server) preferences(f url.Values) error {
 	if entry != "" && (!entryPattern.MatchString(entry) || slices.Contains([]string{"api", "agent", "sync", "share", "install", "healthz", "assets"}, entry)) {
 		return errors.New("入口仅允许字母、数字、下划线和短横线，不能使用系统保留路径")
 	}
-	next.Prefs = Prefs{h, a, i, f.Get("sharing") == "on", f.Get("secure") == "on", entry}
+	next.Prefs = Prefs{Tabs: s.Prefs.Tabs, Hours: h, Attempts: a, Idle: i, Sharing: f.Get("sharing") == "on", Secure: f.Get("secure") == "on", Entry: entry}
 	if s.Prefs == next.Prefs {
 		return nil
 	}
