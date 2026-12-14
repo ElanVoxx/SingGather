@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, nextTick } from "vue";
+import { computed, ref, nextTick, watch } from "vue";
 type NodeItem = Record<string, any>;
 const props = defineProps<{
   groups: { id: string; name: string; items: NodeItem[] }[];
@@ -7,12 +7,11 @@ const props = defineProps<{
   modelValue: string;
 }>();
 const emit = defineEmits<{ "update:modelValue": [id: string] }>();
-const selected = computed(() =>
-  props.groups.flatMap((g) => g.items).find((x) => x.id === props.modelValue),
-);
-const root = ref<HTMLElement>(),
-  trigger = ref<HTMLButtonElement>(),
-  expanded = ref(false);
+const picker = ref<HTMLDialogElement>(),
+  search = ref<HTMLInputElement>(),
+  list = ref<HTMLElement>();
+const query = ref(""),
+  filter = ref("全部");
 function family(host: string) {
   return host.includes(":")
     ? "V6"
@@ -20,160 +19,304 @@ function family(host: string) {
       ? "V4"
       : "域名";
 }
+const rows = computed(() =>
+  props.groups.flatMap((g) =>
+    g.items.map((n) => ({
+      id: n.id,
+      name: n.name,
+      server: g.name,
+      tag: family(n.server),
+      protocol: n.kind === "socks" ? "SOCKS5" : "SS2022",
+      note: n.note || "",
+      address: n.server,
+      searchText: [
+        n.name,
+        g.name,
+        n.note,
+        n.server,
+        n.kind === "socks" ? "SOCKS5" : "SS2022",
+      ]
+        .join(" ")
+        .toLowerCase(),
+    })),
+  ),
+);
+const selected = computed(() =>
+  rows.value.find((x) => x.id === props.modelValue),
+);
+const matches = computed(() => {
+  const terms = query.value.trim().toLowerCase().split(/\s+/);
+  return rows.value.filter(
+    (r) =>
+      (filter.value === "全部" || r.tag === filter.value) &&
+      terms.every((t) => r.searchText.includes(t)),
+  );
+});
+watch([query, filter], () => {
+  if (list.value) list.value.scrollTop = 0;
+});
+async function open() {
+  query.value = "";
+  filter.value = "全部";
+  await nextTick();
+  picker.value?.showModal();
+  if (matchMedia("(pointer:fine)").matches) search.value?.focus();
+  if (list.value) list.value.scrollTop = 0;
+  list.value
+    ?.querySelector("[aria-pressed=true]")
+    ?.scrollIntoView({ block: "nearest" });
+}
 function choose(id: string) {
   if (id !== props.modelValue) emit("update:modelValue", id);
-  close();
+  picker.value?.close();
 }
-function close() {
-  expanded.value = false;
-  trigger.value?.focus();
-}
-async function move(step: number) {
-  if (!expanded.value) {
-    expanded.value = true;
-    await nextTick();
-    step = 0;
-  }
-  const buttons = Array.from(
-    root.value!.querySelectorAll<HTMLButtonElement>(".choice"),
+function move(step: number) {
+  const opts = Array.from(
+    list.value!.querySelectorAll<HTMLButtonElement>(".choice"),
   );
-  if (!buttons.length) return;
-  const i = buttons.findIndex((b) => b === document.activeElement);
-  const active = buttons.findIndex(
-    (b) => b.getAttribute("aria-pressed") === "true",
-  );
-  buttons[
-    i < 0 ? Math.max(0, active) : (i + step + buttons.length) % buttons.length
+  if (!opts.length) return;
+  const i = opts.findIndex((x) => x === document.activeElement);
+  opts[
+    i < 0
+      ? step > 0
+        ? 0
+        : opts.length - 1
+      : (i + step + opts.length) % opts.length
   ].focus();
 }
-function blur(e: FocusEvent) {
-  if (!root.value?.contains(e.relatedTarget as Node)) expanded.value = false;
-}
-function escape(e: KeyboardEvent) {
-  if (expanded.value) {
-    e.preventDefault();
-    e.stopPropagation();
-    close();
-  }
+function first(e: KeyboardEvent) {
+  if (e.isComposing) return;
+  if (query.value.trim() && matches.value.length) choose(matches.value[0].id);
 }
 </script>
 <template>
-  <div
-    ref="root"
-    class="picker"
-    @focusout="blur"
-    @keydown.esc="escape"
-    @keydown.down.prevent="move(1)"
-    @keydown.up.prevent="move(-1)"
-  >
+  <div class="picker">
     <label for="exitTrigger">落地节点</label>
     <button
       type="button"
       id="exitTrigger"
-      ref="trigger"
-      :aria-expanded="expanded"
+      aria-haspopup="dialog"
       class="trigger"
-      @click="expanded = !expanded"
+      @click="open"
     >
       <span>{{
         selected?.name || (clone ? "请选择落地节点" : "本机直出")
-      }}</span>
-      <i v-if="selected" :class="family(selected.server)">{{
-        family(selected.server)
-      }}</i
-      ><b aria-hidden="true">{{ expanded ? "⌃" : "⌄" }}</b>
+      }}</span
+      ><i v-if="selected" :class="selected.tag">{{ selected.tag }}</i
+      ><b>⌄</b>
     </button>
-    <div v-if="expanded" class="options">
+    <dialog
+      ref="picker"
+      aria-label="选择落地节点"
+      @keydown.down.prevent="move(1)"
+      @keydown.up.prevent="move(-1)"
+      @cancel.stop
+    >
+      <div class="head row">
+        <h2>
+          选择落地节点 <small>{{ matches.length }} / {{ rows.length }}</small>
+        </h2>
+        <button type="button" class="link" @click="picker?.close()">
+          取消
+        </button>
+      </div>
+      <div class="tools">
+        <input
+          type="search"
+          ref="search"
+          v-model="query"
+          placeholder="搜索服务器、节点、地址或备注"
+          aria-label="搜索落地节点"
+          @keydown.enter.prevent="first"
+        />
+        <div>
+          <button
+            v-for="f in ['全部', 'V4', 'V6', '域名']"
+            type="button"
+            :key="f"
+            :aria-pressed="filter === f"
+            @click="filter = f"
+          >
+            {{ f }}
+          </button>
+        </div>
+      </div>
       <button
-        type="button"
         v-if="!clone"
-        class="choice"
+        type="button"
+        class="direct"
         :aria-pressed="!modelValue"
         @click="choose('')"
       >
-        本机直出
+        本机直出 · 不使用落地
       </button>
-      <div v-for="g in groups" :key="g.id" role="group" :aria-label="g.name">
-        <div class="groupTitle">{{ g.name }}</div>
-        <button
-          type="button"
-          class="choice"
-          v-for="x in g.items"
-          :key="x.id"
-          :aria-pressed="x.id === modelValue"
-          @mousedown.prevent
-          @click="choose(x.id)"
-        >
-          <span
-            >{{ x.name
-            }}<small
-              >{{ x.kind === "socks" ? "SOCKS5" : "SS2022"
-              }}{{ x.note ? " · " + x.note : "" }}</small
-            ></span
-          >
-          <i :class="family(x.server)">{{ family(x.server) }}</i>
-        </button>
+      <div class="columns">
+        <span>服务器</span><span>落地节点</span><span>备注</span
+        ><span>协议</span><span>地址</span>
       </div>
-    </div>
+      <div ref="list" class="options">
+        <button
+          v-for="r in matches"
+          type="button"
+          :key="r.id"
+          class="choice"
+          :title="
+            [r.server, r.name, r.address, r.note].filter(Boolean).join(' · ')
+          "
+          :aria-pressed="r.id === modelValue"
+          @click="choose(r.id)"
+        >
+          <small>{{ r.server }}</small
+          ><span>{{ r.name }}</span
+          ><small class="memo">{{ r.note || "—" }}</small
+          ><small>{{ r.protocol }}</small
+          ><i :class="r.tag">{{ r.tag }}</i>
+        </button>
+        <p v-if="!matches.length" class="empty">没有匹配的落地节点</p>
+      </div>
+    </dialog>
   </div>
 </template>
 <style scoped>
 .picker {
   margin-bottom: 14px;
 }
-.picker button {
+dialog {
+  width: min(670px, 96vw);
+  padding: 0;
+  overflow: hidden;
+}
+dialog[open] {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  color: #243146;
-  font: inherit;
-  font-size: 14px;
-  text-align: left;
-  background: white;
-  padding: 9px 12px;
-  min-height: 42px;
+  flex-direction: column;
+  max-height: 88dvh;
+}
+.head {
+  padding: 14px 18px 6px;
+}
+.head h2 {
+  margin: 0;
+}
+.head small {
+  margin-left: 5px;
+  font-weight: 400;
 }
 .trigger,
-.options {
-  margin-top: 5px;
+.choice,
+.direct,
+.tools button {
+  background: white;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  width: 100%;
   border: 1px solid #d8e0ec;
-  border-radius: 5px;
+  margin-top: 5px;
+}
+.trigger span {
+  flex: 1;
+}
+.trigger b {
+  color: var(--sub);
+}
+.tools,
+.tools div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tools {
+  padding: 6px 18px 12px;
+  gap: 10px;
+}
+.tools input {
+  flex: 1 1 220px;
+  padding: 7px 10px;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+}
+.tools div {
+  gap: 2px;
+}
+.tools button {
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.columns,
+.choice {
+  display: grid;
+  align-items: center;
+  grid-template-columns:
+    minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr)
+    64px 36px;
+  gap: 12px;
+  padding: 0 18px;
+}
+.choice,
+.direct {
+  border-radius: 0;
+  min-height: 34px;
+  width: 100%;
+  font-size: 13px;
+  border-top: 1px solid #f0f2f6;
+}
+.direct {
+  padding: 6px 18px;
+}
+.columns {
+  background: #f7f8fa;
+  color: #657185;
+  font-size: 12px;
+  min-height: 30px;
 }
 .options {
-  max-height: min(295px, 40vh);
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 4px;
+  max-height: min(60dvh, 570px);
+  padding-bottom: 4px;
 }
-.groupTitle {
-  padding: 7px 10px;
-  background: #f6f8fb;
-  color: #637087;
+button span,
+button small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.choice small {
   font-size: 12px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
+  color: #647184;
 }
-.picker span {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.picker small {
-  display: block;
-  color: #758297;
-  font-size: 12px;
-  margin-top: 2px;
-}
-.picker b {
-  font-weight: 400;
-  color: #687487;
-}
-.choice:hover,
-.choice:focus-visible,
-.choice[aria-pressed="true"] {
+button:hover,
+button[aria-pressed="true"],
+button:focus-visible {
   background: #eef4ff;
+  color: #235fc6;
   filter: none;
+}
+@media (max-width: 540px) {
+  .choice,
+  .columns {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) 49px 33px;
+    gap: 7px;
+    padding: 0 10px;
+  }
+  .memo,
+  .columns span:nth-child(3) {
+    display: none;
+  }
+  .tools {
+    padding: 6px 10px;
+  }
+  .choice {
+    min-height: 39px;
+  }
 }
 .picker i {
   border: 1px solid #d5dce6;

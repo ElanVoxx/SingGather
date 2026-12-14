@@ -1,6 +1,8 @@
 # <img src="web/public/icon-192.png" width="40" alt=""> SingGather · 星聚
 
-面向 Linux VPS 的轻量 sing-box 管理面板。Go 服务端内嵌 Vue 3，使用 SQLite，单容器运行。在同一处管理本机和远程服务器，配置直连、中转和落地节点，发布自定义 SRS 规则集。
+在一个面板管理多台 Linux VPS 上的 sing-box。面板使用 Go、Vue 和 SQLite，远程 Agent 通过 WSS 主动接入，无需开放额外的管理端口。
+
+![概览：服务器心跳、核心状态、线路延迟和本机资源](docs/screenshots/overview.png)
 
 ## 安装
 
@@ -36,29 +38,22 @@ panel.example.com {
 
 ## 功能
 
-- **服务器**：在概览查看本机资源、服务器心跳和中转延迟，查看同步日志，启停 sing-box，重试失败的配置。
-- **节点**：管理 VLESS-REALITY 和 SS2022，按服务器分组、拖动排序，复制 Sub-Store 链接。SS2022 直连可勾选「允许作为中转出口」，绑定期间暂停直连，全部解绑后恢复。
-- **中转**：保留直连，另开端口走指定落地。显示入口到落地的延迟趋势。导入 SS2022、SOCKS5 链接时可选「可直连 URL 节点」，勾选后仅用于复制配置，不作为出口。
-- **规则集**：混填域名、IP 和 CIDR，自动编译为 `.srs`。新建时默认公开，任何人可通过固定链接下载；私有规则请取消勾选。
-- **面板设置**：下载加密备份到本地、从本地文件恢复，调整登录有效期、登录限速、Agent 心跳和公开下载权限。新版 Agent 支持配置变更即时通知，断线重连后自动补发。
+- **运行概览**：按服务器查看心跳、核心状态和中转延迟，筛选离线、同步失败及线路异常，查看本机资源与网络速率。
+- **节点与中转**：支持 VLESS-REALITY、SS2022 及 SS2022 / SOCKS5 链接导入。可保留直连并另开中转端口，按服务器、节点、地址、备注或协议搜索落地。
+- **配置同步**：按配置变化通知相关 Agent，支持查看配置、重试下发、启停核心和重装后重新接入。
+- **规则集**：混合编辑域名、IP 与 CIDR，编译为 SRS。新建默认公开下载，私有规则请关闭公开选项。
+- **面板管理**：自定义入口、登录限速和会话时长，下载加密备份到本地或从本地文件恢复。
 
-> 已启用 UFW 且满足联动条件时，安装脚本会配置节点端口自动放行与回收。若需自行管理防火墙，运行脚本时使用 `SG_UFW=off bash /root/sg.sh`。
+> 仅在独立 UFW 已启用且满足联动条件时自动管理节点端口。手动管理防火墙时使用 `SG_UFW=off bash /root/sg.sh`。
 
-## 截图
+## 更多截图
 
-以下截图使用演示数据，点击图片可查看原图。
-
-![概览：服务器在线情况、本机资源和网络速率](docs/screenshots/overview.png)
+以下均为演示数据。
 
 | 服务器管理 | 节点与中转 |
 | :---: | :---: |
-| [![服务器状态与核心控制](docs/screenshots/servers.png)](docs/screenshots/servers.png) | [![节点分组与延迟趋势](docs/screenshots/nodes.png)](docs/screenshots/nodes.png) |
-| **自定义规则集** | **面板日志** |
-| [![域名、IP 和 CIDR 混合编辑](docs/screenshots/rules.png)](docs/screenshots/rules.png) | [![配置同步与核心事件](docs/screenshots/logs.png)](docs/screenshots/logs.png) |
-
-<details>
-<summary>查看面板设置</summary>
-
-![登录安全、心跳间隔和公开下载设置](docs/screenshots/settings.png)
-
-</details>
+| [![服务器](docs/screenshots/servers.png)](docs/screenshots/servers.png) | [![节点](docs/screenshots/nodes.png)](docs/screenshots/nodes.png) |
+| **落地选择** | **自定义规则集** |
+| [![落地选择](docs/screenshots/exits.png)](docs/screenshots/exits.png) | [![规则集](docs/screenshots/rules.png)](docs/screenshots/rules.png) |
+| **面板日志** | **面板设置** |
+| [![日志](docs/screenshots/logs.png)](docs/screenshots/logs.png) | [![设置](docs/screenshots/settings.png)](docs/screenshots/settings.png) |

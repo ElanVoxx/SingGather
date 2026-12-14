@@ -80,7 +80,8 @@ const modal = ref<HTMLDialogElement>(),
 const all = computed<Dict[]>(() => panel.value.nodes || []),
   servers = computed(() => all.value.filter((n) => n.role === "agent")),
   nodes = computed(() => all.value.filter((n) => n.role !== "agent"));
-const find = (id: string) => all.value.find((n) => n.id === id);
+const byId = computed(() => new Map(all.value.map((n) => [n.id, n])));
+const find = (id: string) => byId.value.get(id);
 const visible = computed(() =>
   (page.value === "servers"
     ? servers.value
@@ -146,12 +147,20 @@ function coreLabel(id: string) {
   };
   return labels[core(id).state] || "未知";
 }
-const count = (host: string) =>
-  nodes.value.filter((n) => (n.agent || "url") === host).length;
+const counts = computed(() => {
+  const totals = new Map<string, number>();
+  for (const n of nodes.value) {
+    const id = n.agent || "url";
+    totals.set(id, (totals.get(id) || 0) + 1);
+  }
+  return totals;
+});
+const count = (host: string) => counts.value.get(host) ?? 0;
 const samples = (n: Dict): number[][] =>
   panel.value.latency?.[n.agent]?.[n.key] || [];
 function delay(n: Dict) {
   if (core(n.agent).state === "paused") return "已暂停";
+  if (core(n.agent).state === "failed") return "核心异常";
   const a = samples(n).at(-1);
   return panel.value.states[n.agent] === "离线"
     ? "离线"
@@ -222,11 +231,9 @@ function toast(v: string) {
   toastTimer = window.setTimeout(() => (notice.value = ""), 3500);
 }
 async function refresh(full = false) {
-  if (!session.value.admin || document.hidden) return;
+  if (!session.value.admin || (!full && document.hidden)) return;
   if (!full && !panel.value.prefs.hours) full = true;
   const seq = ++sequence;
-  const changedPrefs =
-    JSON.stringify(prefs.value) !== JSON.stringify(panel.value.prefs);
   try {
     let d = await api(
       full
@@ -243,16 +250,23 @@ async function refresh(full = false) {
       full = true;
     }
     if (seq !== sequence) return;
+    const changedPrefs =
+      full &&
+      page.value === "settings" &&
+      !!panel.value.prefs.hours &&
+      JSON.stringify(prefs.value) !== JSON.stringify(panel.value.prefs);
     Object.assign(panel.value, d);
     if (full) {
-      if (!changedPrefs || page.value !== "settings")
-        prefs.value = { ...d.prefs };
+      if (!changedPrefs) prefs.value = { ...d.prefs };
       if (page.value === "nodes" && tab.value !== "url" && !find(tab.value))
         tab.value = "url";
     }
-    if (page.value === "overview") hw.value = await api("hardware");
+    if (page.value === "overview") {
+      const hardware = await api("hardware");
+      if (seq === sequence) hw.value = hardware;
+    }
   } catch (e: any) {
-    error.value = e.message;
+    if (seq === sequence) error.value = e.message;
   }
 }
 async function login() {

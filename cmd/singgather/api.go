@@ -138,7 +138,18 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, key string) {
 func (s *server) status(full bool) M {
 	states, seen, cores, ips, latency := M{}, M{}, M{}, M{}, M{}
 	list := []M{}
-	for _, n := range s.Nodes.ordered() {
+	nodes := s.Nodes
+	boundIDs := map[string]bool{}
+	if full {
+		nodes = s.Nodes.ordered()
+		for _, n := range nodes {
+			if n.Target != "" {
+				boundIDs[n.Target] = true
+			}
+		}
+	}
+	now := time.Now()
+	for _, n := range nodes {
 		id := n.ID
 		rep := s.reports[id]
 		if n.Role == "agent" {
@@ -146,13 +157,13 @@ func (s *server) status(full bool) M {
 			if rep != nil {
 				history := make(map[string][][2]int64, len(rep.Latency))
 				for k, points := range rep.Latency {
-					if tail := recent(points, time.Now().Unix()); len(tail) > 0 {
+					if tail := recent(points, now.Unix()); len(tail) > 0 {
 						history[k] = tail
 					}
 				}
 				latency[id] = history
 				if !rep.At.IsZero() {
-					age := int(time.Since(rep.At).Seconds())
+					age := int(now.Sub(rep.At).Seconds())
 					seen[id] = age
 					ips[id] = rep.IPs
 					if rep.online() {
@@ -169,7 +180,7 @@ func (s *server) status(full bool) M {
 		if n.Dual {
 			item["role"] = "relay"
 		}
-		bound := n.Role == "exit" && len(s.Nodes.bindings(id)) > 0
+		bound := n.Role == "exit" && boundIDs[id]
 		item["bound"] = bound
 		if n.Role == "relay" || (n.DirectURL || n.Dual) && !bound {
 			item["link"] = n.share()

@@ -137,6 +137,9 @@ func TestAllowExitLifecycle(t *testing.T) {
 		lines = append(lines, e.ID)
 		add(route(e.ID, n.ID))
 	}
+	if _, ok := s.status(false)["nodes"]; ok {
+		t.Fatal("heartbeat should not include node records")
+	}
 	if x := item(); x["bound"] != true || x["link"] != nil {
 		t.Fatal("exposed bound link")
 	}

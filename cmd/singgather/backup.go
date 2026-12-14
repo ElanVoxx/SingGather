@@ -93,7 +93,7 @@ func sealBytes(plain []byte, pass string) ([]byte, error) {
 	header := append([]byte(backupMagic), salt...)
 	header = append(header, nonce...)
 	if len(header)+len(plain)+aead.Overhead() > backupLimit {
-		return nil, errors.New("数据超过 32 MiB，请通过 SSH 备份")
+		return nil, errors.New("加密备份超过 32 MiB 上限，请精简规则集后重试")
 	}
 	return aead.Seal(header, nonce, plain, []byte(backupMagic)), nil
 }
