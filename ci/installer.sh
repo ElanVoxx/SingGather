@@ -61,4 +61,45 @@ test -s /opt/singgather/stage-????????/failed/singgather.sqlite
 test -s /opt/singgather/panel/singgather.sqlite
 docker start sg-panel
 check
+# Disposable runner only: use real systemd units but never touch the firewall.
+[[ ! -e /etc/sg-ufw && ! -e /usr/local/lib/sg-ufw && ! -e /etc/systemd/system/sg-ufw.timer && ! -e /etc/systemd/system/sg-ufw.service ]]
+[[ ! -e /etc/systemd/system/sg-agent.service && ! -e /var/lib/sg-agent && ! -e /root/sg.sh ]]
+if getent passwd sg-agent;then exit 1;fi
+fixture(){
+  mkdir -p /etc/sg-ufw
+  printf '%s\n' '#!/bin/sh' '# SingboxGather-auto' 'exit 1' >/usr/local/lib/sg-ufw
+  chmod 755 /usr/local/lib/sg-ufw
+  sed -n "/<<'SGSERVICE'/,/^SGSERVICE$/p" install.sh | sed '1d;$d' >/etc/systemd/system/sg-ufw.service
+  sed -n "/<<'SGTIMER'/,/^SGTIMER$/p" install.sh | sed '1d;$d' >/etc/systemd/system/sg-ufw.timer
+  systemctl daemon-reload
+  systemctl enable --now sg-ufw.timer
+}
+no_ufw(){
+  [[ ! -e /etc/sg-ufw && ! -e /usr/local/lib/sg-ufw && ! -e /etc/systemd/system/sg-ufw.timer && ! -e /etc/systemd/system/sg-ufw.service && ! -L /etc/systemd/system/timers.target.wants/sg-ufw.timer ]]
+  if systemctl is-active --quiet sg-ufw.timer;then exit 1;fi
+}
+fixture
+touch /etc/sg-ufw/{panel,agent,skipped}
+mkdir -p /opt/singgather/{agent,native} /var/lib/sg-agent
+touch /opt/singgather/{agent,native}/settings
+useradd -r -U -s /usr/sbin/nologin -d /var/lib/sg-agent sg-agent
+cp /tmp/sg-agent.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable sg-agent.service
+docker create --name sg-agent-old -v /opt/singgather/agent:/app/data sg-release
+menu 2 3 DELETE
+check
+systemctl is-active --quiet sg-ufw.timer
+[[ -f /etc/sg-ufw/panel && ! -e /etc/sg-ufw/agent && ! -e /etc/systemd/system/sg-agent.service && ! -e /var/lib/sg-agent && ! -e /opt/singgather/native && ! -e /opt/singgather/agent ]]
+if getent passwd sg-agent || docker container inspect sg-agent-old >/dev/null 2>&1;then exit 1;fi
 menu 1 3 DELETE
+no_ufw
+[[ ! -e /opt/singgather/panel ]]
+# Missing programs and markers: repeat both removals against orphan timers.
+for role in 1 2;do
+  fixture
+  sed "s/@VERSION@/$(cat VERSION)/g" install.sh >/root/sg.sh
+  printf '%s\n' "$role" 3 DELETE | bash /root/sg.sh --stdin
+  [[ ! -e /root/sg.sh ]]
+  no_ufw
+done

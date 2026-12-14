@@ -415,15 +415,75 @@ SGTIMER
   systemctl enable --now sg-ufw.timer
   echo 'UFW 端口联动已配置，查看日志：journalctl -u sg-ufw.service -n 20'
 }
+# A missing marker is not proof that the shared timer has been removed.
 remove_ufw(){
-  [[ -f /etc/sg-ufw/$1 ]] || return 0
-  rm -f -- "/etc/sg-ufw/$1"
-  systemctl restart sg-ufw.service || { echo 'UFW 清理未完成，保留定时重试'; return 0; }
-  if [[ ! -f /etc/sg-ufw/panel && ! -f /etc/sg-ufw/agent ]]; then
-    systemctl disable --now sg-ufw.timer
-    rm -f -- /etc/sg-ufw/skipped /usr/local/lib/sg-ufw /etc/systemd/system/sg-ufw.{service,timer}
-    systemctl daemon-reload
+  local scope=$1 root=/etc/sg-ufw unit=/etc/systemd/system/sg-ufw helper=/usr/local/lib/sg-ufw
+  local other=panel shared=no link=/etc/systemd/system/timers.target.wants/sg-ufw.timer
+  [[ $scope == agent ]] || other=agent
+  if [[ -L $root || -L $helper || -L $unit.service || -L $unit.timer ]];then echo '拒绝使用 UFW 符号链接' >&2;return 1;fi
+  if { [[ -f $unit.service ]] && ! grep -Fxq 'ExecStart=/usr/local/lib/sg-ufw' "$unit.service"; } ||
+     { [[ -f $unit.timer ]] && ! grep -Eq '^Description=Sync Sing(box)?Gather listener rules$' "$unit.timer"; } ||
+     { [[ -f $helper ]] && ! grep -Fq 'SingboxGather-auto' "$helper"; };then
+    echo '同名 UFW 文件不属于本项目，未修改。' >&2;return 1
   fi
+  if [[ ! -d $root && ! -e $helper && ! -e $helper.new && ! -e $unit.timer && ! -e $unit.service && ! -L $link ]] && ! systemctl is-active --quiet sg-ufw.timer sg-ufw.service;then return 0;fi
+  if [[ -f $root/$other ]];then
+    if [[ $other == agent && ( -f /etc/systemd/system/sg-agent.service || -f $base_dir/native/settings || -f $base_dir/agent/settings ) ]] ||
+       [[ $other == panel && ( -f $base_dir/panel/settings || -f $base_dir/panel/singgather.sqlite ) ]];then
+      shared=yes
+    else
+      rm -f -- "$root/$other"
+    fi
+  fi
+  rm -f -- "$root/$scope"
+  if [[ $shared == no ]];then
+    if [[ -f $unit.timer || -L $link ]] || systemctl is-active --quiet sg-ufw.timer;then
+      systemctl disable --now sg-ufw.timer || true
+      if systemctl is-active --quiet sg-ufw.timer;then systemctl stop sg-ufw.timer;fi
+      rm -f -- "$link"
+    fi
+  fi
+  if [[ -f $unit.service && -x $helper ]];then
+    systemctl restart sg-ufw.service || echo '警告：规则回收失败，请检查带 SingboxGather-auto 标记的 UFW 规则。' >&2
+  elif [[ -e $helper || -e $unit.service || -e $unit.timer ]];then
+    echo '联动组件不完整，请检查带 SingboxGather-auto 标记的规则。' >&2
+  fi
+  if [[ $shared == yes ]];then echo '另一组件仍使用 UFW 联动，已保留共享服务。';return 0;fi
+  if systemctl is-active --quiet sg-ufw.service;then systemctl stop sg-ufw.service;fi
+  systemctl reset-failed sg-ufw.service sg-ufw.timer 2>/dev/null || true
+  rm -f -- "$root/skipped" "$helper" "$helper.new" "$unit.service" "$unit.timer"
+  rmdir "$root" 2>/dev/null || true
+  systemctl daemon-reload
+  if systemctl is-active --quiet sg-ufw.timer sg-ufw.service;then echo 'UFW 联动未完全停止' >&2;return 1;fi
+}
+
+# Only remove containers with this installer's exact bind mount. Never prune Docker.
+remove_containers(){
+  local c mount names id
+  local -a ids=()
+  if ! command -v docker >/dev/null;then return 0;fi
+  if ! names=$(docker ps -a --format '{{.Names}}');then
+    if [[ -d $dir ]];then
+      echo '无法核对 Docker 挂载，请先启动 Docker。' >&2;return 1
+    fi
+    echo 'Docker 不可用，未核对遗留容器。' >&2;return 0
+  fi
+  for c in "$name" "$name-old" "$name-next";do
+    grep -Fxq "$c" <<<"$names" || continue
+    id=$(docker inspect -f '{{.Id}}' "$c")
+    mount=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' "$id")
+    [[ $mount == "$dir" ]] || { echo "非标准容器 $c，拒绝删除。" >&2;return 1; }
+    ids+=("$id")
+  done
+  if (( ${#ids[@]} ));then docker rm -f "${ids[@]}";fi
+}
+finish_uninstall(){
+  remove_ufw "$service"
+  rmdir "$base_dir" 2>/dev/null || true
+  if [[ ! -d $base_dir/panel && ! -d $base_dir/native && ! -d $base_dir/agent && ! -e /etc/systemd/system/sg-agent.service ]];then
+    if [[ -f /root/sg.sh && ! -L /root/sg.sh && $0 -ef /root/sg.sh ]];then rm -f -- /root/sg.sh;fi
+  fi
+  echo "已卸载 $service。历史备份、Docker 镜像及系统日志不自动删除。"
 }
 
 enable_native(){
@@ -441,14 +501,30 @@ native_agent(){
   [[ ! -L $base_dir && ! -L $home && ! -L $unitfile ]] || return 1
   if [[ -e $unitfile ]] && ! grep -q '^# SingboxGather native$' "$unitfile"; then echo '已存在其他同名服务，未修改'; return 1; fi
   if [[ $mode == 3 ]]; then
-    [[ -f $unitfile ]] || { echo '未安装原生 Agent'; return 1; }
-    read -rp '永久移除原生 Agent、专用核心及本机配置？输入 DELETE: ' yes
+    local link=/etc/systemd/system/multi-user.target.wants/sg-agent.service
+    [[ ! -L $dir && ! -L /var/lib/sg-agent && ! -L /run/sg-agent ]] || return 1
+    if [[ -d $dir && ! -f $dir/settings && ! -f $dir/live.json && -n $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit) ]] ||
+       [[ -d $home && ! -f $home/settings && ! -f $home/bin/sg-agent && -n $(find "$home" -mindepth 1 -maxdepth 1 -print -quit) ]];then
+      echo '无法确认 Agent 目录归属，未删除。';return 1
+    fi
+    if [[ ! -f $unitfile ]] && systemctl cat sg-agent.service >/dev/null 2>&1;then
+      echo '发现非标准 Agent 服务，请先核对来源。';return 1
+    fi
+    read -rp '永久移除原生和旧 Docker Agent、专用核心、本机配置及残留？输入 DELETE: ' yes
     [[ $yes == DELETE ]] || return 1
-    systemctl disable --now "$service"
-    rm -f -- "$unitfile"
+    remove_containers
+    if [[ -f $unitfile ]];then systemctl disable --now "$service";fi
+    if systemctl is-active --quiet "$service";then systemctl stop "$service";fi
+    systemctl reset-failed "$service" 2>/dev/null || true
+    rm -f -- "$unitfile" "$link"
     systemctl daemon-reload
-    rm -rf -- "${base_dir:?}/native" /var/lib/sg-agent
-    echo '已移除原生 Agent，未修改 Docker 或其他服务';return
+    rm -rf --one-file-system -- "$home" "$dir" /var/lib/sg-agent /run/sg-agent
+    if getent passwd sg-agent | grep -Eq '^sg-agent:[^:]*:[1-9][0-9]*:[0-9]+:[^:]*:/var/lib/sg-agent:/usr/sbin/nologin$' && [[ $(id -gn sg-agent) == sg-agent ]];then
+      if userdel sg-agent;then
+        if getent group sg-agent | grep -Eq '^sg-agent:[^:]*:[0-9]+:$';then groupdel sg-agent || echo '专用组仍在使用，已保留。' >&2;fi
+      else echo '专用用户仍在使用，已保留。' >&2;fi
+    fi
+    return 0
   fi
   case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) echo '不支持的架构';return 1;; esac
   for tool in curl sha256sum tar; do command -v "$tool" >/dev/null || { echo "请先安装 $tool";return 1; };done
@@ -589,7 +665,7 @@ if [[ $role == 2 ]]; then
     *) echo '请选择安装、更新或卸载'; exit 1;;
   esac
   native_agent
-  if [[ $op == 3 ]]; then remove_ufw agent; else setup_ufw agent; fi
+  if [[ $op == 3 ]]; then finish_uninstall; else setup_ufw agent; fi
   exit 0
 fi
 
@@ -730,12 +806,12 @@ case $op in
   2)
     validate_panel;require_sqlite;build;keep_core;switch_panel;;
   3)
-    validate_panel;require_sqlite
-    read -rp '永久删除面板容器和当前 SQLite 数据？不影响本地下载的备份和独立 Agent。输入 DELETE: ' yes
+    if [[ -d $dir && ! -f $dir/settings && ! -f $dir/singgather.sqlite && -n $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit) ]];then echo '目录内容无法识别，未删除。';exit 1;fi
+    read -rp '永久删除面板容器、当前数据及残留？不影响本地下载的备份和独立 Agent。输入 DELETE: ' yes
     [[ $yes == DELETE ]] || exit 1
-    docker rm -f "$name"
-    rm -rf -- "${base_dir:?}/panel"
-    remove_ufw panel;exit 0;;
+    remove_containers
+    rm -rf --one-file-system -- "${base_dir:?}/panel"
+    finish_uninstall;exit 0;;
   4)
     validate_panel;require_sqlite;current_image
     docker stop -t 35 "$name" >/dev/null
