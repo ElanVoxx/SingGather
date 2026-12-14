@@ -405,6 +405,9 @@ func (ns Nodes) validate(compile bool) error {
 		if n == nil || n.ID == "" || ids[n.ID] != nil || n.Name == "" || utf8.RuneCountInString(n.Name) > 60 || utf8.RuneCountInString(n.Note) > 200 {
 			return errors.New("节点记录无效")
 		}
+		if n.Dual && (n.Role != "exit" || n.Agent == "" || n.Target != "" || str(n.In, "type") != ss || str(n.Out, "type") != ss) {
+			return errors.New("无效的 SS2022 出口设置")
+		}
 		if n.DirectURL && (n.Role != "exit" || n.Agent != "" || n.Dual || n.Out == nil || (n.Out["type"] != "socks" && n.Out["type"] != ss)) {
 			return errors.New("无效的直连 URL 节点")
 		}

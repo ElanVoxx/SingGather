@@ -182,7 +182,10 @@ func (s *State) change(f url.Values, port int) (string, error) {
 		}
 		n.Note = f.Get("note")
 	case "route":
-		if n.Role != "relay" || !f.Has("target") {
+		if n.Dual && f.Get("mode") == "replace" {
+			return "", errors.New("请先取消允许作为中转出口，再设置此节点的出口")
+		}
+		if (n.Role != "relay" && !(n.Dual && f.Get("mode") == "clone" && len(ns.bindings(n.ID)) == 0)) || !f.Has("target") {
 			return "", bad
 		}
 		target := f.Get("target")
@@ -250,9 +253,19 @@ func (s *State) change(f url.Values, port int) (string, error) {
 		n.Target, n.Source, n.Via = target, src, via
 	case "line", "edit":
 		role := f.Get("role")
-		dual := role == "dual" || f.Get("dual") == "on"
-		if role == "dual" {
-			role = "exit"
+		// Preserve the existing exit+dual storage format for old databases and backups.
+		allowExit := f.Get("allow_exit") == "on"
+		if role != "relay" && role != "exit" {
+			return "", bad
+		}
+		if allowExit {
+			if role != "relay" || f.Get("kind") != ss {
+				return "", errors.New("仅 SS2022 直连节点可允许作为中转出口")
+			}
+			legacy := op == "edit" && n.Dual && n.ip() == f.Get("ip")
+			if !legacy && !address(f.Get("ip")).Is6() {
+				return "", errors.New("SS2022 直连节点仅支持 IPv6")
+			}
 		}
 		agent := f.Get("agent")
 		if a := ns.get(agent); a == nil || a.Role != "agent" {
@@ -260,8 +273,18 @@ func (s *State) change(f url.Values, port int) (string, error) {
 		}
 		var old *Node
 		if op == "edit" {
-			if n.Agent != agent || n.Role != role {
+			currentRole := n.Role
+			if n.Dual {
+				currentRole = "relay"
+			}
+			if n.Agent != agent || currentRole != role {
 				return "", bad
+			}
+			if allowExit && n.Target != "" {
+				return "", errors.New("请先解除该节点的出口设置")
+			}
+			if n.Dual && !allowExit && len(ns.bindings(n.ID)) > 0 {
+				return "", errors.New("请先解除所有引用此节点的中转线路")
 			}
 			copy := *n
 			old = &copy
@@ -269,7 +292,10 @@ func (s *State) change(f url.Values, port int) (string, error) {
 			n = &Node{ID: token(8), Agent: agent, Role: role, Rank: ns.nextRank(false)}
 			s.Nodes = append(ns, n)
 		}
-		n.Name, n.Note, n.Dual = name, f.Get("note"), dual && role == "exit"
+		if allowExit {
+			role = "exit"
+		}
+		n.Role, n.Name, n.Note, n.Dual = role, name, f.Get("note"), allowExit
 		if e := n.build(f, old); e != nil {
 			return "", e
 		}

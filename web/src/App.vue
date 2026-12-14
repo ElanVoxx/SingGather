@@ -84,7 +84,11 @@ const visible = computed(() =>
 const exitGroups = computed(() => {
   const byServer = new Map<string, Dict[]>();
   for (const n of nodes.value) {
-    if (n.role !== "exit" || n.direct_url || n.agent === form.value.agent)
+    if (
+      (n.role !== "exit" && !n.allow_exit) ||
+      n.direct_url ||
+      n.agent === form.value.agent
+    )
       continue;
     const host = n.agent || "url";
     if (!byServer.has(host)) byServer.set(host, []);
@@ -494,7 +498,11 @@ function line(n?: Dict, serverId = tab.value) {
     id: n?.id,
     name: n?.name ?? defaultName(a),
     agent: a,
-    role: n?.dual ? "dual" : n?.role || "relay",
+    role: n?.role || "relay",
+    allow_exit: !!n?.allow_exit,
+    bound: !!n?.bound,
+    target: n?.target || "",
+    legacy4: !!n?.allow_exit && !n.ip.includes(":"),
     kind: n?.kind || "vless",
     ip: n?.ip || ip(a, 4),
     manualIps: n ? { [n.ip.includes(":") ? 6 : 4]: n.ip } : {},
@@ -518,12 +526,9 @@ function rememberAddress(event: Event) {
 }
 function protocol() {
   const f = form.value;
-  if (f.id && f.role !== "relay" && f.kind === "shadowsocks") return;
+  if (f.role !== "relay" || f.kind !== "shadowsocks") f.allow_exit = false;
   if (f.role !== "relay") f.kind = "shadowsocks";
-  f.family =
-    f.role === "dual" || (f.role === "relay" && f.kind === "shadowsocks")
-      ? 6
-      : 4;
+  f.family = f.role === "relay" && f.kind === "shadowsocks" ? 6 : 4;
   fillAddress();
   f.method = f.role === "relay" ? methods[1] : methods[0];
 }
@@ -852,15 +857,14 @@ function sortRows(ids: string[]) {
                       <span class="badge">{{
                         n.direct_url
                           ? "直连 URL"
-                          : n.role === "exit"
-                            ? n.dual
-                              ? "落地（可直连）"
-                              : "落地"
+                          : n.role === "exit" || n.bound
+                            ? "落地"
                             : n.target
                               ? "中转"
                               : "直连"
                       }}</span
-                      ><small v-if="n.bound"> 已绑定 · 仅出口</small>
+                      ><small v-if="n.bound"> 已绑定 · 仅出口</small
+                      ><small v-else-if="n.allow_exit"> 可作出口</small>
                     </td>
                     <td>
                       {{
@@ -880,7 +884,7 @@ function sortRows(ids: string[]) {
                       {{
                         n.target
                           ? find(n.target)?.name
-                          : n.role === "relay"
+                          : n.role === "relay" && !n.bound
                             ? "本机直出"
                             : "—"
                       }}
@@ -891,14 +895,20 @@ function sortRows(ids: string[]) {
                       />
                     </td>
                     <td>
-                      <template v-if="n.role === 'relay'"
+                      <template v-if="n.role === 'relay' && !n.bound"
                         ><button
                           class="link"
-                          v-if="!n.target"
+                          v-if="
+                            !n.target && (!n.allow_exit || n.ip.includes(':'))
+                          "
                           @click="route(n, true)"
                         >
                           新增中转</button
-                        ><button class="link" @click="route(n)">
+                        ><button
+                          v-if="!n.allow_exit"
+                          class="link"
+                          @click="route(n)"
+                        >
                           {{ n.target ? "调整出口" : "设置出口" }}
                         </button></template
                       ><button
@@ -1114,15 +1124,13 @@ function sortRows(ids: string[]) {
                 >
                   落地
                 </option>
-                <option
-                  value="dual"
-                  :disabled="form.id && form.role === 'relay'"
-                >
-                  落地（可直连）
-                </option>
               </select></label
             ><label
-              >协议<select v-model="form.kind" @change="protocol">
+              >协议<select
+                v-model="form.kind"
+                :disabled="form.bound"
+                @change="protocol"
+              >
                 <option value="vless" v-if="form.role === 'relay'">
                   VLESS-REALITY
                 </option>
@@ -1132,8 +1140,35 @@ function sortRows(ids: string[]) {
           </div>
           <select v-if="form.kind === 'shadowsocks'" v-model="form.method">
             <option v-for="m in methods">{{ m }}</option></select
+          ><template
+            v-if="
+              form.role === 'relay' &&
+              form.kind === 'shadowsocks' &&
+              !form.target
+            "
+          >
+            <label class="check"
+              ><input
+                type="checkbox"
+                v-model="form.allow_exit"
+                :disabled="form.bound"
+              />允许作为中转出口</label
+            >
+            <small v-if="form.bound"
+              >已作为出口，暂停直连。解除全部绑定后可取消勾选。</small
+            >
+            <small v-else-if="form.allow_exit"
+              >其他服务器可选此节点作为落地。绑定期间暂停直连，全部解绑后恢复。</small
+            >
+            <small v-if="form.legacy4"
+              >旧版 IPv4 节点保留原配置。取消勾选前请切换至 IPv6。</small
+            > </template
           ><label
-            >监听地址族<select v-model="form.family" @change="fillAddress()">
+            >监听地址族<select
+              v-model="form.family"
+              :disabled="form.bound"
+              @change="fillAddress()"
+            >
               <option
                 :value="4"
                 :disabled="form.role === 'relay' && form.kind === 'shadowsocks'"
@@ -1273,7 +1308,7 @@ function sortRows(ids: string[]) {
           <p class="notice" v-if="!exitGroups.length">
             暂无可用落地。请在其他服务器创建落地节点，或导入非直连 URL。
           </p>
-          <small v-else-if="routeExit?.dual && !routeExit.bound"
+          <small v-else-if="routeExit?.allow_exit && !routeExit.bound"
             >绑定后，该落地将暂停直连，解除全部绑定后恢复。</small
           >
           <template v-if="form.target"

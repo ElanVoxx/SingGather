@@ -160,7 +160,10 @@ func (s *server) status(full bool) M {
 		if !full {
 			continue
 		}
-		item := M{"direct_url": n.DirectURL, "id": id, "name": n.Name, "role": n.Role, "agent": n.Agent, "strategy": n.Strategy, "panel": n.Panel, "note": n.Note, "dual": n.Dual, "target": n.Target, "via": n.Via, "source": n.Source, "key": n.key(), "ip": n.ip(), "kind": n.Out["type"], "port": n.Out["server_port"], "server": n.Out["server"], "method": n.Out["method"], "sni": str(sub(n.Out, "tls"), "server_name")}
+		item := M{"direct_url": n.DirectURL, "id": id, "name": n.Name, "role": n.Role, "agent": n.Agent, "strategy": n.Strategy, "panel": n.Panel, "note": n.Note, "allow_exit": n.Dual, "target": n.Target, "via": n.Via, "source": n.Source, "key": n.key(), "ip": n.ip(), "kind": n.Out["type"], "port": n.Out["server_port"], "server": n.Out["server"], "method": n.Out["method"], "sni": str(sub(n.Out, "tls"), "server_name")}
+		if n.Dual {
+			item["role"] = "relay"
+		}
 		bound := n.Role == "exit" && len(s.Nodes.bindings(id)) > 0
 		item["bound"] = bound
 		if n.Role == "relay" || (n.DirectURL || n.Dual) && !bound {

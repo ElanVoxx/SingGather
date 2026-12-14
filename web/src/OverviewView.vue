@@ -17,12 +17,14 @@ const stats = computed(() => [
   ],
   [
     "直连 / 中转",
-    props.nodes.filter((n) => n.role === "relay" || n.direct_url).length,
+    props.nodes.filter((n) => (n.role === "relay" && !n.bound) || n.direct_url)
+      .length,
     "nodes",
   ],
   [
     "落地节点",
-    props.nodes.filter((n) => n.role === "exit" && !n.direct_url).length,
+    props.nodes.filter((n) => (n.role === "exit" || n.bound) && !n.direct_url)
+      .length,
     "nodes",
   ],
 ]);

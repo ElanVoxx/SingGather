@@ -97,3 +97,77 @@ func TestOfflineAndIncrementalUpdates(t *testing.T) {
 		t.Fatal("unrelated local wakeup")
 	}
 }
+
+func TestAllowExitLifecycle(t *testing.T) {
+	s := testServer(t)
+	add := func(f url.Values) *Node {
+		t.Helper()
+		if _, err := s.mutate(f); err != nil {
+			t.Fatal(err)
+		}
+		return s.Nodes[len(s.Nodes)-1]
+	}
+	a := add(values("op", "agent", "panel", "https://example.org", "name", "A"))
+	b := add(values("op", "agent", "panel", "https://example.org", "name", "B"))
+	f := values("op", "line", "agent", b.ID, "name", "endpoint", "kind", ss, "role", "relay", "port", "24440", "ip", "2001:db8::10")
+	n := add(f)
+	link := n.share()
+	f.Set("op", "edit")
+	f.Set("id", n.ID)
+	f.Set("allow_exit", "on")
+	add(f)
+	item := func() M {
+		for _, v := range s.status(true)["nodes"].([]M) {
+			if v["id"] == n.ID {
+				return v
+			}
+		}
+		t.Fatal("missing node")
+		return nil
+	}
+	if x := item(); x["role"] != "relay" || x["allow_exit"] != true || x["link"] != link {
+		t.Fatal("enable changed direct link")
+	}
+	route := func(id, target string) url.Values {
+		return values("op", "route", "mode", "replace", "id", id, "target", target, "source", "2001:db8::22")
+	}
+	var lines []string
+	for _, port := range []string{"24441", "24442"} {
+		e := add(values("op", "line", "agent", a.ID, "role", "relay", "kind", ss, "ip", "2001:db8::22", "port", port, "name", port))
+		lines = append(lines, e.ID)
+		add(route(e.ID, n.ID))
+	}
+	if x := item(); x["bound"] != true || x["link"] != nil {
+		t.Fatal("exposed bound link")
+	}
+	db, err := load(s.db)
+	if err != nil || !db.Nodes.get(n.ID).Dual || len(db.Nodes.bindings(n.ID)) != 2 {
+		t.Fatal("reload")
+	}
+	f.Del("allow_exit")
+	if _, err = s.mutate(f); err == nil {
+		t.Fatal("disabled while bound")
+	}
+	add(route(lines[0], ""))
+	if item()["link"] != nil {
+		t.Fatal("resumed too early")
+	}
+	add(route(lines[1], ""))
+	if item()["link"] != link {
+		t.Fatal("link not restored")
+	}
+	add(f)
+	if _, err = s.mutate(route(lines[0], n.ID)); err == nil {
+		t.Fatal("unselected node accepted")
+	}
+	f.Set("allow_exit", "on")
+	f.Set("ip", "192.0.2.4")
+	if _, err = s.mutate(f); err == nil {
+		t.Fatal("IPv4 allowed")
+	}
+	f.Set("kind", "vless")
+	f.Set("sni", "example.org")
+	if _, err = s.mutate(f); err == nil {
+		t.Fatal("VLESS allowed")
+	}
+}
