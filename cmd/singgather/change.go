@@ -91,6 +91,7 @@ func (s *State) change(f url.Values, port int) (string, error) {
 			return "", bad
 		}
 		n.Panel = host
+		n.PendingHash, n.PendingUntil = "", 0
 		return n.ID, nil
 	case "control", "strategy", "rename", "retry":
 		if n.Role != "agent" {

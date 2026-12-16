@@ -302,9 +302,24 @@ func RunRemote() {
 		wait := 10 * time.Second
 		if c == nil {
 			dial := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-			conn, _, err := dial.DialContext(ctx, u.String(), http.Header{"Authorization": {token}})
+			headers := http.Header{"Authorization": {token}}
+			if id := os.Getenv("SG_SERVER_ID"); id != "" {
+				headers.Set("X-SG-Server", id)
+			}
+			conn, response, err := dial.DialContext(ctx, u.String(), headers)
 			if err != nil {
-				log.Print("WSS: ", err)
+				if response != nil {
+					if response.Body != nil {
+						response.Body.Close()
+					}
+					if response.StatusCode == http.StatusForbidden {
+						log.Print("WSS 403: check Agent binding, server ID and proxy authorization header")
+					} else {
+						log.Printf("WSS HTTP %d: check panel and /agent/ws reverse proxy", response.StatusCode)
+					}
+				} else {
+					log.Print("WSS: ", err)
+				}
 			} else {
 				c = watch(conn)
 			}

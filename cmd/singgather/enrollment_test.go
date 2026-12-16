@@ -31,7 +31,7 @@ func TestNativeEnrollment(t *testing.T) {
 	if len(match) != 2 {
 		t.Fatal("enrollment command")
 	}
-	res, err := ts.Client().PostForm(ts.URL+"/install", values("code", match[1]))
+	res, err := ts.Client().PostForm(ts.URL+"/install", values("server", str(result, "server_id"), "code", match[1]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,11 +46,11 @@ func TestNativeEnrollment(t *testing.T) {
 	if err = os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	start := func(folder string, token []byte) func() {
+	start := func(folder, serverID string, token []byte) func() {
 		t.Helper()
 		cmd := exec.Command("/tests/sg-agent-linux-amd64")
 		cmd.Dir = folder
-		cmd.Env = append(os.Environ(), "PANEL="+ts.URL, "TOKEN="+string(token), "SSL_CERT_FILE="+ca)
+		cmd.Env = append(os.Environ(), "PANEL="+ts.URL, "TOKEN="+string(token), "SG_SERVER_ID="+serverID, "SSL_CERT_FILE="+ca)
 		cmd.Stderr = os.Stderr
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -62,15 +62,15 @@ func TestNativeEnrollment(t *testing.T) {
 			}
 		}
 	}
-	stop := start(work, secret)
+	stop := start(work, id, secret)
 	defer stop()
-	wait := func(state string, limit time.Duration) {
+	waitFor := func(id, state string, limit time.Duration) {
 		t.Helper()
 		end := time.Now().Add(limit)
 		for time.Now().Before(end) {
 			s.mu.Lock()
 			r := s.reports[id]
-			ok := r != nil && r.State == state && r.Status == "已同步"
+			ok := r != nil && r.State == state && r.Status == "已同步" && s.Nodes.get(id).PendingHash == ""
 			s.mu.Unlock()
 			if ok {
 				return
@@ -79,7 +79,22 @@ func TestNativeEnrollment(t *testing.T) {
 		}
 		t.Fatalf("no confirmation: %s", state)
 	}
+	wait := func(state string, limit time.Duration) { waitFor(id, state, limit) }
 	wait("running", 12*time.Second)
+	// A second independent Agent must stay usable across the first one's replacement.
+	other := issueForTest(t, s, "Other", "")
+	res2, err := ts.Client().PostForm(ts.URL+"/install", values("server", other.id, "code", other.code))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret2, err := io.ReadAll(res2.Body)
+	res2.Body.Close()
+	if err != nil || len(secret2) != 43 {
+		t.Fatal("second enrollment")
+	}
+	stopOther := start(t.TempDir(), other.id, secret2)
+	defer stopOther()
+	waitFor(other.id, "running", 12*time.Second)
 	change := func(args ...string) {
 		t.Helper()
 		s.mu.Lock()
@@ -107,7 +122,7 @@ func TestNativeEnrollment(t *testing.T) {
 	// Emulate a VPS reinstall: no local files or credentials survive on the new host.
 	stop()
 	s.mu.Lock()
-	issued, e := s.mutate(values("op", "reissue", "id", id, "panel", ts.URL))
+	issued, e := s.mutate(values("op", "reissue", "id", id, "panel", ts.URL, "replace_online", "on"))
 	oldValid := s.agent(hash(string(secret))) != nil
 	s.mu.Unlock()
 	ticket := regexp.MustCompile(`code=([a-zA-Z0-9_-]{43})`).FindStringSubmatch(str(issued, "command"))
@@ -116,7 +131,7 @@ func TestNativeEnrollment(t *testing.T) {
 	}
 	exchange := func(status int) []byte {
 		t.Helper()
-		r, e := ts.Client().PostForm(ts.URL+"/install", values("code", ticket[1]))
+		r, e := ts.Client().PostForm(ts.URL+"/install", values("server", id, "code", ticket[1]))
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -132,16 +147,20 @@ func TestNativeEnrollment(t *testing.T) {
 	if len(replacement) != 43 || bytes.Equal(secret, replacement) {
 		t.Fatal("replacement token")
 	}
+	fresh := t.TempDir()
+	stopFresh := start(fresh, id, replacement)
+	defer stopFresh()
+	wait("running", 12*time.Second)
 	if b, delay := s.heartbeat(hash(string(secret)), values()); b != nil || delay != 0 {
 		t.Fatal("old agent still authorized")
 	}
-	fresh := t.TempDir()
-	stopFresh := start(fresh, replacement)
-	defer stopFresh()
-	wait("running", 12*time.Second)
 	restored, e := os.ReadFile(filepath.Join(fresh, "live.json"))
 	if e != nil || !bytes.Equal(raw, restored) {
 		t.Fatal("reinstalled Agent did not recover identical configuration")
 	}
+	change("op", "control", "id", other.id, "cmd", "pause")
+	waitFor(other.id, "paused", 8*time.Second)
+	wait("running", 8*time.Second)
+	t.Log("PASS second Agent kept its binding and acknowledged a targeted command")
 	t.Log("PASS fresh Agent synchronized original server; old token and reused ticket rejected")
 }

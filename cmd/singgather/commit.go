@@ -48,6 +48,7 @@ func (s *server) commitNodes(next State) error {
 		if old != nil {
 			a, b := *old, *n
 			a.Name, a.Note, a.Rank, a.Panel, a.Hash, a.IP = b.Name, b.Note, b.Rank, b.Panel, b.Hash, b.IP
+			a.PendingHash, a.PendingUntil = b.PendingHash, b.PendingUntil
 			if reflect.DeepEqual(a, b) {
 				continue
 			}

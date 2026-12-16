@@ -75,8 +75,9 @@ if [[ ${1:-} == --enroll ]]; then
   role=2
   op=1
   panel=${2:-}
-  ticket=${3:-}
-  [[ $panel =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ && $ticket =~ ^code=[A-Za-z0-9_-]{43}$ ]] || { echo '安装参数无效，请在面板重新生成命令'; exit 1; }
+  server_id=${3:-}
+  ticket=${4:-}
+  [[ $panel =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ && $server_id =~ ^server=[0-9a-f]{16}$ && $ticket =~ ^code=[A-Za-z0-9_-]{43}$ ]] || { echo '安装参数无效，请在面板重新生成命令'; exit 1; }
   [[ ! -f $base_dir/agent/settings ]] || { echo 'Agent 已存在，请通过 SSH 使用菜单更新'; exit 1; }
   SG_IMAGE=ghcr.io/elanvoxx/singgather:v${release_version}
 else
@@ -548,6 +549,7 @@ native_agent(){
   [[ ! -e $unitfile && ! -e $home && ! -e /var/lib/sg-agent ]] || { echo '已有原生安装或残留目录，请检查后重试';return 1; }
   [[ ! -f $base_dir/agent/settings ]] || { echo '已有其他 Agent，未修改';return 1; }
   [[ -n ${ticket:-} ]] || { echo '首次安装请使用面板生成的接入命令。';return 1; }
+  echo "目标服务器 ID：${server_id#server=}，请核对面板中的服务器记录。"
   preflight_host
   fetch_native_core 1.14.9
   fetch_native_agent
@@ -559,14 +561,14 @@ native_agent(){
     echo 'sg-agent 无法进入安装目录，请先检查目录权限'; return 1
   fi
   if [[ $mode == 1 ]]; then
-    token=$(curl -fsS --max-time 20 --data "$ticket" "$panel/install") || { echo '无法兑换凭证，请检查域名或重新生成';return 1; }
+    token=$(curl -fsS --max-time 20 --data "$server_id" --data "$ticket" "$panel/install") || { echo '接入失败，请检查面板地址、服务器 ID 和接入码。命令仅可兑换一次，有效期 10 分钟。';return 1; }
     [[ $token =~ ^[A-Za-z0-9_-]{43}$ ]] || return 1
   fi
   if [[ ! -d $base_dir ]]; then install -d -m755 $base_dir; fi
   install -d -m755 "$home" "$home/bin"
   install -m755 "$stage/sing-box" "$stage/sg-agent" "$home/bin/"
   install -d -m700 -o sg-agent -g sg-agent /var/lib/sg-agent
-  printf 'PANEL=%s\nTOKEN=%s\n' "$panel" "$token" > "$home/settings"
+  printf 'PANEL=%s\nTOKEN=%s\nSG_SERVER_ID=%s\n' "$panel" "$token" "${server_id#server=}" > "$home/settings"
   cat > "$unitfile" <<UNIT
 # SingboxGather native
 [Unit]
@@ -606,7 +608,7 @@ UNIT
   stop_previous_core
   if enable_native && systemctl start "$service" && wait_native; then
     if [[ $mode == 1 ]]; then finish_migration;fi
-    echo '原生 Agent 已上线，已确认开机自启。查看日志：journalctl -u sg-agent -n 50';return
+    echo "Agent 已同步，服务器 ID：${server_id#server=}，已确认开机自启。";return
   fi
   journalctl -u sg-agent -n 10 --no-pager || true
   if [[ $was_active == 1 ]]; then
@@ -652,13 +654,14 @@ if [[ $role == 2 ]]; then
   case $op in
     1)
       if [[ ${1:-} != --enroll ]]; then
-        echo '请从面板「服务器」复制一次性安装命令，粘贴后将只读取面板地址和接入码。'
+        echo '请从面板「服务器」复制一次性安装命令，粘贴后将只读取面板地址、服务器 ID 和接入码。'
         IFS= read -rs -p '安装命令（回车取消）：' enrollment; echo
         [[ -n $enrollment ]] || exit 0
-        pattern='--enroll (https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?) (code=[A-Za-z0-9_-]{43})[)]?$'
+        pattern='--enroll (https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?) (server=[0-9a-f]{16}) (code=[A-Za-z0-9_-]{43})[)]?$'
         [[ $enrollment =~ $pattern ]] || { echo '无法识别安装命令，请从面板重新复制';exit 1; }
         panel=${BASH_REMATCH[1]}
-        ticket=${BASH_REMATCH[3]}
+        server_id=${BASH_REMATCH[3]}
+        ticket=${BASH_REMATCH[4]}
         unset enrollment
       fi;;
     2|3) ;;

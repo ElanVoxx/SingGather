@@ -25,25 +25,27 @@ import (
 
 type M = map[string]any
 type Node struct {
-	DirectURL bool   `json:"direct_url,omitempty"`
-	ID        string `json:"id"`
-	Role      string `json:"role"`
-	Name      string `json:"name"`
-	Note      string `json:"note,omitempty"`
-	Panel     string `json:"panel,omitempty"`
-	Hash      string `json:"hash,omitempty"`
-	Agent     string `json:"agent,omitempty"`
-	Target    string `json:"target,omitempty"`
-	In        M      `json:"inbound,omitempty"`
-	Out       M      `json:"outbound,omitempty"`
-	Via       M      `json:"via,omitempty"`
-	Source    string `json:"source,omitempty"`
-	IP        string `json:"share_ip,omitempty"`
-	Strategy  string `json:"strategy,omitempty"`
-	Dual      bool   `json:"dual,omitempty"`
-	Paused    bool   `json:"paused,omitempty"`
-	Gen       int    `json:"generation,omitempty"`
-	Rank      *int   `json:"rank,omitempty"`
+	DirectURL    bool   `json:"direct_url,omitempty"`
+	ID           string `json:"id"`
+	Role         string `json:"role"`
+	Name         string `json:"name"`
+	Note         string `json:"note,omitempty"`
+	Panel        string `json:"panel,omitempty"`
+	Hash         string `json:"hash,omitempty"`
+	PendingHash  string `json:"pending_hash,omitempty"`
+	PendingUntil int64  `json:"pending_until,omitempty"`
+	Agent        string `json:"agent,omitempty"`
+	Target       string `json:"target,omitempty"`
+	In           M      `json:"inbound,omitempty"`
+	Out          M      `json:"outbound,omitempty"`
+	Via          M      `json:"via,omitempty"`
+	Source       string `json:"source,omitempty"`
+	IP           string `json:"share_ip,omitempty"`
+	Strategy     string `json:"strategy,omitempty"`
+	Dual         bool   `json:"dual,omitempty"`
+	Paused       bool   `json:"paused,omitempty"`
+	Gen          int    `json:"generation,omitempty"`
+	Rank         *int   `json:"rank,omitempty"`
 }
 type Nodes []*Node
 
@@ -400,10 +402,22 @@ func (n *Node) build(f url.Values, old *Node) error {
 func (ns Nodes) valid() error { return ns.validate(true) }
 func (ns Nodes) validate(compile bool) error {
 	ids := map[string]*Node{}
+	credentials := map[string]bool{}
 	ports := map[string]bool{}
 	for _, n := range ns {
 		if n == nil || n.ID == "" || ids[n.ID] != nil || n.Name == "" || utf8.RuneCountInString(n.Name) > 60 || utf8.RuneCountInString(n.Note) > 200 {
 			return errors.New("节点记录无效")
+		}
+		if n.Role == "agent" {
+			for _, k := range []string{n.Hash, n.PendingHash} {
+				if k == "" {
+					continue
+				}
+				if credentials[k] {
+					return errors.New("服务器接入凭证重复")
+				}
+				credentials[k] = true
+			}
 		}
 		if n.Dual && (n.Role != "exit" || n.Agent == "" || n.Target != "" || str(n.In, "type") != ss || str(n.Out, "type") != ss) {
 			return errors.New("无效的 SS2022 出口设置")

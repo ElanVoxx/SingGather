@@ -63,6 +63,7 @@ const panel = ref<Dict>({
     cores: {},
     addresses: {},
     seen: {},
+    enrollment: {},
     events: [],
     eventLimit: 300,
     rules: [],
@@ -148,6 +149,11 @@ const logs = computed(() =>
 );
 const ip = (host: string, fam: number) =>
   panel.value.addresses[host]?.["ipv" + fam] || "";
+const enrollmentOpen = () => mode.value === "enroll" && modal.value?.open;
+const enrollmentPhase = computed(() => {
+  const t = panel.value.enrollment?.[form.value.id];
+  return t && t.ref === form.value.ref ? t.phase : "invalid";
+});
 const offline = (id: string) =>
   !panel.value.states[id] || panel.value.states[id] === "离线";
 const core = (id: string) => (offline(id) ? {} : panel.value.cores[id] || {});
@@ -259,7 +265,12 @@ async function refresh(full = false) {
             : "status",
     );
     if (!full && d.revision !== panel.value.revision) {
-      if (seq !== sequence || busy.value || modal.value?.open) return;
+      if (
+        seq !== sequence ||
+        busy.value ||
+        (modal.value?.open && !enrollmentOpen())
+      )
+        return;
       d = await api("panel");
       full = true;
     }
@@ -310,7 +321,10 @@ onMounted(async () => {
   session.value = await api("session");
   await refresh(true);
   timer = window.setInterval(() => {
-    if (!busy.value && !document.querySelector("dialog[open],.sort-chosen"))
+    if (
+      !busy.value &&
+      (enrollmentOpen() || !document.querySelector("dialog[open],.sort-chosen"))
+    )
       refresh();
   }, 5000);
   window.addEventListener("popstate", back);
@@ -457,9 +471,15 @@ async function send(data: Dict, path = "change") {
   try {
     const r = await api(path, data);
     close();
+    if (r.command) {
+      panel.value.enrollment[r.server_id] = { ref: r.ref, phase: "issued" };
+      text.value = r.command;
+      await open("enroll", `接入命令 · ${r.server_name}`, {
+        id: r.server_id,
+        ref: r.ref,
+      });
+    } else toast("已保存");
     await refresh(true);
-    if (r.command) show("在目标 VPS 执行一次 · 10 分钟有效", r.command);
-    else toast("已保存");
   } catch (e: any) {
     error.value = e.message;
   } finally {
@@ -474,6 +494,15 @@ function save() {
   ) {
     error.value = "请核对节点 IP 与监听地址族";
     return;
+  }
+  if (mode.value === "agent" && f.id && !offline(f.id)) {
+    if (
+      !confirm(
+        `「${f.name}」仍在线。新 Agent 首次心跳后将替换原绑定。添加另一台 VPS 请取消并使用「添加服务器」。确认替换？`,
+      )
+    )
+      return;
+    f.replace_online = true;
   }
   if (portConflict.value) return;
   if (mode.value === "line" && f.id) {
@@ -873,7 +902,12 @@ function sortRows(ids: string[]) {
                         <b>{{ n.name }}</b
                         ><small>{{
                           page === "servers"
-                            ? (core(n.id).runtime || "等待接入") +
+                            ? (core(n.id).runtime ||
+                                (panel.enrollment?.[n.id]?.phase === "waiting"
+                                  ? "已兑换，待心跳"
+                                  : panel.seen[n.id] != null
+                                    ? "心跳超时"
+                                    : "等待接入")) +
                               " " +
                               (core(n.id).agent_version || "")
                             : n.note
@@ -1169,7 +1203,36 @@ function sortRows(ids: string[]) {
       <button class="close" @click="close">×</button>
       <h2>{{ title }}</h2>
       <p class="error" v-if="error">{{ error }}</p>
-      <template v-if="mode === 'text'">
+      <template v-if="mode === 'enroll'">
+        <small>服务器 ID：{{ form.id }} · 接入编号：{{ form.ref }}</small>
+        <p role="status" class="notice" v-if="enrollmentPhase === 'issued'">
+          等待执行 · 命令 10 分钟有效，仅可兑换一次。请核对目标 VPS。
+        </p>
+        <p
+          role="status"
+          class="notice"
+          v-else-if="enrollmentPhase === 'waiting'"
+        >
+          已兑换，等待新 Agent 首次心跳。若长时间未上报，请检查 sg-agent 服务和
+          WSS 连接。
+        </p>
+        <p
+          role="status"
+          class="notice"
+          v-else-if="enrollmentPhase === 'connected'"
+        >
+          已收到新 Agent 心跳 · {{ panel.states[form.id] }}
+        </p>
+        <p role="status" class="notice" v-else>
+          命令已过期或被替换，请查看服务器状态。
+        </p>
+        <template v-if="enrollmentPhase === 'issued'">
+          <textarea readonly :value="text" rows="6"></textarea
+          ><button @click="copy(text)">复制接入命令</button></template
+        >
+        <button v-else @click="close">关闭</button>
+      </template>
+      <template v-else-if="mode === 'text'">
         <textarea readonly :value="text"></textarea
         ><button @click="copy(text)">复制</button></template
       >
@@ -1246,8 +1309,8 @@ function sortRows(ids: string[]) {
         /></label>
         <p class="notice" v-if="mode === 'agent' && form.id">
           重装后在新系统执行命令，将同步「{{ form.name }}」的
-          {{ count(form.id) }} 个原有节点。新命令兑换后旧凭证失效。若公网 IP
-          变化，请核对分享地址和中转设置。
+          {{ count(form.id) }} 个原有节点。新 Agent 首次心跳后旧凭证失效。若公网
+          IP 变化，请核对分享地址和中转设置。
         </p>
         <label v-if="mode === 'agent'"
           >面板地址<input type="url" required v-model="form.panel"

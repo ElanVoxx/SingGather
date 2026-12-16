@@ -30,7 +30,11 @@ type portable struct {
 func (s *server) snapshot() portable {
 	prefs := s.Prefs
 	prefs.Entry = ""
-	return portable{time.Now().UTC(), s.Nodes, prefs, s.Rules}
+	nodes := s.Nodes.clone()
+	for _, n := range nodes {
+		n.PendingHash, n.PendingUntil = "", 0
+	}
+	return portable{time.Now().UTC(), nodes, prefs, s.Rules}
 }
 func (p portable) summary() M {
 	servers, public := 0, 0
@@ -57,7 +61,7 @@ func (p portable) check(port int) error {
 		}
 	}
 	for _, n := range p.Nodes {
-		if n == nil || !slices.Contains([]string{"agent", "relay", "exit"}, n.Role) {
+		if n == nil || n.PendingHash != "" || n.PendingUntil != 0 || !slices.Contains([]string{"agent", "relay", "exit"}, n.Role) {
 			return invalid
 		}
 		if n.Role == "agent" && n.Agent != "" || n.Role != "agent" && n.Agent == "" && n.Dual || n.ID == "local" && n.Role != "agent" {

@@ -138,6 +138,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, key string) {
 func (s *server) status(full bool) M {
 	states, seen, cores, ips, latency := M{}, M{}, M{}, M{}, M{}
 	list := []M{}
+	progress := M{}
 	nodes := s.Nodes
 	boundIDs := map[string]bool{}
 	if full {
@@ -154,6 +155,13 @@ func (s *server) status(full bool) M {
 		rep := s.reports[id]
 		if n.Role == "agent" {
 			states[id] = "离线"
+			if t, ok := s.tickets[id]; ok {
+				if t.phase == "connected" || now.Before(t.expires) {
+					progress[id] = M{"ref": t.ref, "phase": t.phase}
+				} else {
+					delete(s.tickets, id)
+				}
+			}
 			if rep != nil {
 				history := make(map[string][][2]int64, len(rep.Latency))
 				for k, points := range rep.Latency {
@@ -187,7 +195,7 @@ func (s *server) status(full bool) M {
 		}
 		list = append(list, item)
 	}
-	out := M{"revision": s.revision, "states": states, "seen": seen, "cores": cores, "addresses": ips, "latency": latency}
+	out := M{"enrollment": progress, "revision": s.revision, "states": states, "seen": seen, "cores": cores, "addresses": ips, "latency": latency}
 	if full {
 		rules := []Rule{}
 		for _, r := range s.Rules {
@@ -203,21 +211,34 @@ func (s *server) status(full bool) M {
 	}
 	return out
 }
+
+var remoteID = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
 func (s *server) mutate(f url.Values) (M, error) {
+	if f.Get("op") == "reissue" && s.reports[f.Get("id")].online() && f.Get("replace_online") != "on" {
+		return nil, errors.New("该服务器仍在线，请确认要替换这台服务器；新增 VPS 请使用「添加服务器」")
+	}
 	next := s.State
 	next.Nodes = s.Nodes.clone()
 	id, e := next.change(f, s.port)
 	if e != nil {
 		return nil, e
 	}
+	if id != "" && !remoteID.MatchString(id) {
+		return nil, errors.New("服务器 ID 无效")
+	}
 	if e = s.commitNodes(next); e != nil {
 		return nil, e
 	}
 	out := M{"saved": true}
 	if id != "" {
-		code := randomKey()
-		s.tickets[id] = ticket{hash(code), time.Now().Add(10 * time.Minute)}
-		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v%s/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s code=%s)`, release.Version, next.Nodes.get(id).Panel, code)
+		n := next.Nodes.get(id)
+		code := s.freshKey()
+		t := ticket{digest: hash(code), expires: time.Now().Add(10 * time.Minute), ref: token(6), phase: "issued"}
+		s.tickets[id] = t
+		s.log(id, n.Name, "已生成一次性接入命令 · "+t.ref, "info")
+		out["server_id"], out["server_name"], out["ref"] = id, n.Name, t.ref
+		out["command"] = fmt.Sprintf(`(set -e; umask 077; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsSL https://github.com/ElanVoxx/SingGather/releases/download/v%s/install.sh -o "$f"; set -- bash; if [ "$(id -u)" != 0 ]; then set -- sudo bash; fi; "$@" "$f" --enroll %s server=%s code=%s)`, release.Version, n.Panel, id, code)
 	}
 	return out, nil
 }

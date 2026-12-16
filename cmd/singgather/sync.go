@@ -20,8 +20,8 @@ func randomKey() string {
 }
 
 type ticket struct {
-	digest  string
-	expires time.Time
+	digest, ref, phase string
+	expires            time.Time
 }
 type report struct {
 	At                         time.Time
@@ -45,46 +45,94 @@ func (s *server) log(id, name, message, level string) {
 	copy(s.events[1:], s.events[:len(s.events)-1])
 	s.events[0] = M{"server": id, "name": name, "message": message, "level": level, "at": time.Now().Unix()}
 }
-func (s *server) enroll(w http.ResponseWriter, r *http.Request) {
-	key := hash(r.PostFormValue("code"))
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for id, t := range s.tickets {
-		if time.Now().After(t.expires) {
-			delete(s.tickets, id)
+
+// Called with s.mu held. Never reuse any live token or unspent ticket.
+func (s *server) freshKey() string {
+	for {
+		secret := randomKey()
+		key := hash(secret)
+		if s.agent(key) != nil {
 			continue
 		}
-		if t.digest == key && s.Nodes.get(id) != nil {
-			next := s.State
-			next.Nodes = s.Nodes.clone()
-			secret := randomKey()
-			n := next.Nodes.get(id)
-			n.Hash = hash(secret)
-			if s.commitNodes(next) != nil {
-				w.WriteHeader(503)
-				return
+		duplicate := false
+		for _, t := range s.tickets {
+			if t.digest == key {
+				duplicate = true
+				break
 			}
-			delete(s.tickets, id)
-			delete(s.reports, id)
-			s.latencyDirty = true
-			s.log(id, n.Name, "Agent 已接入", "info")
-			s.hub.notify(id)
-			fmt.Fprint(w, secret)
-			return
+		}
+		if !duplicate {
+			return secret
 		}
 	}
-	w.WriteHeader(403)
+}
+func (s *server) enroll(w http.ResponseWriter, r *http.Request) {
+	if r.ParseForm() != nil || len(r.PostForm["server"]) != 1 || len(r.PostForm["code"]) != 1 {
+		w.WriteHeader(403)
+		return
+	}
+	id, code := r.PostForm.Get("server"), r.PostForm.Get("code")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tickets[id]
+	n := s.Nodes.get(id)
+	if !ok || t.phase != "issued" || !time.Now().Before(t.expires) || len(code) != 43 || t.digest != hash(code) || n == nil || n.Role != "agent" || id == "local" {
+		w.WriteHeader(403)
+		return
+	}
+	// An interrupted installation must not revoke the current Agent. Store the
+	// replacement separately so a panel restart during installation is harmless.
+	secret := s.freshKey()
+	next := s.State
+	next.Nodes = s.Nodes.clone()
+	candidate := next.Nodes.get(id)
+	t.expires = time.Now().Add(10 * time.Minute)
+	candidate.PendingHash, candidate.PendingUntil = hash(secret), t.expires.Unix()
+	if s.commitNodes(next) != nil {
+		w.WriteHeader(503)
+		return
+	}
+	t.phase = "waiting"
+	s.tickets[id] = t
+	s.log(id, n.Name, "接入码已兑换，等待新 Agent 首次心跳 · "+t.ref, "info")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprint(w, secret)
 }
 func (s *server) agent(key string) *Node {
 	if key == "local" {
 		return s.Nodes.get("local")
 	}
+	if key == "" {
+		return nil
+	}
+	now := time.Now().Unix()
 	for _, n := range s.Nodes {
-		if n.Role == "agent" && n.ID != "local" && n.Hash == key {
+		if n.Role == "agent" && n.ID != "local" && (n.Hash == key || (n.PendingHash == key && n.PendingUntil > now)) {
 			return n
 		}
 	}
 	return nil
+}
+func (s *server) activate(a *Node, key string) *Node {
+	next := s.State
+	next.Nodes = s.Nodes.clone()
+	n := next.Nodes.get(a.ID)
+	n.Hash, n.PendingHash, n.PendingUntil = key, "", 0
+	if s.commitNodes(next) != nil {
+		return nil
+	}
+	delete(s.reports, a.ID)
+	s.latencyDirty = true
+	msg := "新 Agent 首次心跳已确认"
+	if t, ok := s.tickets[a.ID]; ok {
+		t.phase = "connected"
+		t.digest = ""
+		s.tickets[a.ID] = t
+		msg += " · " + t.ref
+	}
+	s.log(a.ID, a.Name, msg, "info")
+	s.hub.notify(a.ID)
+	return n
 }
 func (s *server) desired(a *Node, flags int) Desired {
 	key := fmt.Sprintf("%s/%d", a.ID, flags)
@@ -115,6 +163,17 @@ func (s *server) heartbeat(key string, f url.Values) ([]byte, int) {
 	d := s.desired(a, flags)
 	if d.Rev == "" {
 		return nil, 0
+	}
+	if key == a.PendingHash {
+		switch f.Get("core_state") {
+		case "starting", "running", "paused", "failed":
+		default:
+			return nil, 0
+		}
+		a = s.activate(a, key)
+		if a == nil {
+			return nil, 0
+		}
 	}
 	rep := s.reports[a.ID]
 	if rep == nil {
@@ -245,7 +304,8 @@ func (s *server) ws(w http.ResponseWriter, r *http.Request) {
 	key := hash(secret)
 	s.mu.Lock()
 	a := s.agent(key)
-	valid := len(secret) == 43 && a != nil
+	expected := r.Header.Get("X-SG-Server")
+	valid := len(secret) == 43 && a != nil && (expected == "" || expected == a.ID)
 	s.mu.Unlock()
 	if !valid || r.Header.Get("Origin") != "" {
 		w.WriteHeader(403)
